@@ -2364,26 +2364,24 @@ function permissionsPayload(ctx, session) {
 }
 
 /**
- * Read the set of Session ids that are archived in any workspace.
+ * Read the set of Session ids that are archived.
  *
- * The Session summary carries no archive flag: archival is recorded by the
- * workspace that owns the Session, so membership in a workspace's `sessionIds`
- * is what marks it archived.
+ * Archival is a registry-global set, not a workspace membership: an archived
+ * Session keeps its workspace slot so unarchiving restores its position, which
+ * means `workspace.sessionIds` holds every Session the workspace owns and says
+ * nothing about archival.
  * @param ctx - the Host plugin context.
  * @returns the archived ids, or an empty set when no registry is composed.
  */
 function archivedSessionIds(ctx) {
   const registry = ctx.get('workspaceRegistry')
-  const ids = new Set()
-  if (registry === undefined) return ids
+  if (registry === undefined) return new Set()
   try {
-    for (const workspace of registry.list()) {
-      for (const id of workspace.sessionIds ?? []) ids.add(id)
-    }
+    return new Set(registry.archivedSessionIds ?? [])
   } catch (error) {
     ctx.logger.warn(`dsh-mobile-bridge: archived id read failed: ${error?.message ?? error}`)
+    return new Set()
   }
-  return ids
 }
 
 /**
