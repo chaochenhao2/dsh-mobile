@@ -1515,6 +1515,9 @@ function awaitPhoneAnswer(ctx, request, next) {
   // Same rule as approvals: the phone and the desktop see the same question and
   // the first answer returns. The harness settles the desktop side itself.
   const id = randomUUID()
+  ctx.logger.info(
+    `dsh-mobile-bridge: question request received (${request.questions?.length ?? 0} question(s), call ${request.wait?.callId ?? 'none'})`,
+  )
   const createdAt = Date.now()
   return new Promise((resolve, reject) => {
     let answered = false
@@ -1748,6 +1751,8 @@ function awaitPhoneApproval(ctx, request, next) {
         resolve('cancelled')
       }, { once: true })
     }
+
+    ctx.logger.info(`dsh-mobile-bridge: approval ${id} offered to both sides`)
 
     // Offer both at once. A rejection from the desktop half must not leave the
     // phone waiting forever.
