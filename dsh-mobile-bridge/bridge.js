@@ -2364,6 +2364,169 @@ function permissionsPayload(ctx, session) {
 }
 
 /**
+ * Apply one lifecycle action to a Session.
+ *
+ * These are the operations the desktop sidebar offers, and each goes through the
+ * service that owns it: archival to the workspace registry, forking to the
+ * Session API. Nothing here mutates the log directly.
+ * @param ctx - the Host plugin context.
+ * @param controller - the Host Session API.
+ * @param sessionId - the Session to act on.
+ * @param action - `archive`, `unarchive`, `pin`, `unpin` or `fork`.
+ * @returns the action's result, or null when the action is unavailable.
+ */
+async function sessionAction(ctx, controller, sessionId, action) {
+  const registry = ctx.get('workspaceRegistry')
+  switch (action) {
+    case 'archive':
+      if (registry === undefined) return null
+      // Archiving also stops running work, which is what the desktop does.
+      await registry.archiveSession(sessionId, { stopActivity: true })
+      return { archived: true }
+    case 'unarchive':
+      if (registry === undefined) return null
+      await registry.unarchiveSession(sessionId)
+      return { archived: false }
+    case 'pin':
+      if (registry === undefined) return null
+      await registry.pinSession(sessionId)
+      return { pinned: true }
+    case 'unpin':
+      if (registry === undefined) return null
+      await registry.unpinSession(sessionId)
+      return { pinned: false }
+    case 'fork': {
+      const forked = await controller.fork({ sessionId })
+      return { sessionId: forked?.sessionId ?? null }
+    }
+    default:
+      return null
+  }
+}
+
+/**
+ * Read the pinned Session ids.
+ * @param ctx - the Host plugin context.
+ * @returns the pinned ids, or an empty set.
+ */
+function pinnedSessionIds(ctx) {
+  const registry = ctx.get('workspaceRegistry')
+  if (registry === undefined) return new Set()
+  try {
+    return new Set(registry.pinnedSessionIds ?? [])
+  } catch {
+    // A composition without pin support simply reports nothing pinned.
+    return new Set()
+  }
+}
+
+/**
+ * Read a Session's goal, todo list and context pressure for the detail panel.
+ *
+ * Each slice is optional: a Session without a goal or a plan reports null rather
+ * than failing, because the model may never have used those features.
+ * @param ctx - the Host plugin context.
+ * @param sessionId - the Session to inspect.
+ * @returns the available slices, each null when absent.
+ */
+async function sessionExtras(ctx, sessionId) {
+  const session = await ensureSession(ctx, sessionId)
+  if (session === undefined) return { goal: null, todos: null, context: null }
+
+  let goal = null
+  try {
+    const service = ctx.get('goals')
+    const state = service?.get?.(sessionId) ?? service?.current?.(session)
+    if (state !== undefined && state !== null) {
+      goal = {
+        objective: typeof state.objective === 'string' ? state.objective : null,
+        status: typeof state.status === 'string' ? state.status : null,
+        rounds: typeof state.round === 'number' ? state.round : null,
+        maxRounds: typeof state.maxRounds === 'number' ? state.maxRounds : null,
+      }
+    }
+  } catch (error) {
+    ctx.logger.warn(`dsh-mobile-bridge: goal read failed: ${error?.message ?? error}`)
+  }
+
+  let todos = null
+  try {
+    const service = ctx.get('todos')
+    const list = service?.read?.(session) ?? service?.list?.(session)
+    if (Array.isArray(list)) {
+      todos = list.map((item) => ({
+        content: typeof item?.content === 'string' ? item.content : '',
+        status: typeof item?.status === 'string' ? item.status : 'pending',
+      }))
+    }
+  } catch (error) {
+    ctx.logger.warn(`dsh-mobile-bridge: todo read failed: ${error?.message ?? error}`)
+  }
+
+  let context = null
+  try {
+    const meter = ctx.get('tokenMeter')
+    if (meter !== undefined) {
+      const pressure = meter.contextPressure(session)
+      context = {
+        pressureTokens: typeof pressure?.pressureTokens === 'number' ? pressure.pressureTokens : null,
+        contextWindow: typeof pressure?.contextWindow === 'number' ? pressure.contextWindow : null,
+      }
+    }
+  } catch (error) {
+    ctx.logger.warn(`dsh-mobile-bridge: context read failed: ${error?.message ?? error}`)
+  }
+
+  return { goal, todos, context }
+}
+
+/**
+ * List background jobs the Harness is running.
+ * @param ctx - the Host plugin context.
+ * @returns the jobs, or an empty list without a job service.
+ */
+function jobList(ctx) {
+  const service = ctx.get('jobs')
+  if (service === undefined) return []
+  try {
+    const jobs = typeof service.list === 'function' ? service.list() : []
+    return (Array.isArray(jobs) ? jobs : []).map((job) => ({
+      id: String(job.id ?? ''),
+      kind: typeof job.kind === 'string' ? job.kind : null,
+      status: typeof job.status === 'string' ? job.status : null,
+      startedAt: typeof job.startedAt === 'number' ? job.startedAt : null,
+      description: typeof job.description === 'string' ? job.description : null,
+    }))
+  } catch (error) {
+    ctx.logger.warn(`dsh-mobile-bridge: job list failed: ${error?.message ?? error}`)
+    return []
+  }
+}
+
+/**
+ * List the human commands this Harness accepts for one Session.
+ * @param ctx - the Host plugin context.
+ * @param sessionId - the Session asking, which scopes the command set.
+ * @returns the command descriptors, or an empty list.
+ */
+async function commandList(ctx, sessionId) {
+  const service = ctx.get('commands')
+  const session = await ensureSession(ctx, sessionId)
+  if (service === undefined || session === undefined) return []
+  try {
+    const list = service.list(session)
+    const items = Array.isArray(list) ? list : (list?.items ?? [])
+    return items.map((command) => ({
+      name: typeof command.name === 'string' ? command.name : '',
+      description: typeof command.description === 'string' ? command.description : null,
+    }))
+  } catch (error) {
+    ctx.logger.warn(`dsh-mobile-bridge: command list failed: ${error?.message ?? error}`)
+    return []
+  }
+}
+
+/**
  * Read the set of Session ids that are archived.
  *
  * Archival is a registry-global set, not a workspace membership: an archived
@@ -2566,6 +2729,10 @@ async function handleRequest(ctx, settings, req, res) {
       sendJson(res, 200, { ok: true, id }, settings, req.headers.origin)
       return
     }
+    if (segments[1] === 'jobs' && segments.length === 2 && req.method === 'GET') {
+      sendJson(res, 200, { items: jobList(ctx) }, settings, req.headers.origin)
+      return
+    }
     if (segments[1] === 'approvals' && segments.length === 2 && req.method === 'GET') {
       sendJson(res, 200, { items: approvalList() }, settings, req.headers.origin)
       return
@@ -2673,7 +2840,11 @@ async function handleRequest(ctx, settings, req, res) {
         // phone: the app receives one row that already says whether it belongs in
         // a default list.
         const archived = archivedSessionIds(ctx)
-        const rows = list.items.map((row) => summarizeWithState(row, archived))
+        const pinned = pinnedSessionIds(ctx)
+        const rows = list.items.map((row) => ({
+          ...summarizeWithState(row, archived),
+          pinned: pinned.has(row.sessionId),
+        }))
         rows.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
         sendJson(res, 200, {
           items: rows,
@@ -2782,6 +2953,28 @@ async function handleRequest(ctx, settings, req, res) {
             : {}),
         }, accept.signal)
         sendJson(res, 200, { ...result, requestId })
+        return
+      }
+      if (tail === 'action' && req.method === 'POST') {
+        const body = await readJsonBody(req)
+        const action = typeof body.action === 'string' ? body.action : ''
+        const result = await sessionAction(ctx, controller, sessionId, action)
+        if (result === null) {
+          sendJson(res, 400, {
+            error: 'action/unsupported',
+            message: `Unknown or unavailable action "${action}".`,
+          }, settings, req.headers.origin)
+          return
+        }
+        sendJson(res, 200, { ok: true, ...result }, settings, req.headers.origin)
+        return
+      }
+      if (tail === 'extras' && req.method === 'GET') {
+        sendJson(res, 200, await sessionExtras(ctx, sessionId), settings, req.headers.origin)
+        return
+      }
+      if (tail === 'commands' && req.method === 'GET') {
+        sendJson(res, 200, { items: await commandList(ctx, sessionId) }, settings, req.headers.origin)
         return
       }
       if (tail === 'cancel' && req.method === 'POST') {

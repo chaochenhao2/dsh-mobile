@@ -96,6 +96,8 @@ struct SessionRow: Decodable, Identifiable, Equatable {
     let subagent: Bool
     /// Whether the owning workspace has archived it.
     let archived: Bool
+    /// Whether the person pinned it to the top of the sidebar.
+    let pinned: Bool
 
     /// Memberwise construction for rows the app synthesizes itself, such as the
     /// optimistic row used to navigate into a Session the list has not caught up
@@ -110,7 +112,8 @@ struct SessionRow: Decodable, Identifiable, Equatable {
         agentAvailable: Bool,
         origin: String?,
         subagent: Bool = false,
-        archived: Bool = false
+        archived: Bool = false,
+        pinned: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -122,6 +125,7 @@ struct SessionRow: Decodable, Identifiable, Equatable {
         self.origin = origin
         self.subagent = subagent
         self.archived = archived
+        self.pinned = pinned
     }
 
     enum CodingKeys: String, CodingKey {
@@ -135,6 +139,7 @@ struct SessionRow: Decodable, Identifiable, Equatable {
         case origin
         case subagent
         case archived
+        case pinned
     }
 
     /// Decode a row, defaulting the newer flags for bridges that predate them.
@@ -151,6 +156,7 @@ struct SessionRow: Decodable, Identifiable, Equatable {
         subagent = (try? container.decode(Bool.self, forKey: .subagent))
             ?? (origin == "subagent")
         archived = (try? container.decode(Bool.self, forKey: .archived)) ?? false
+        pinned = (try? container.decode(Bool.self, forKey: .pinned)) ?? false
     }
 
     /// Copy this row with a new title, leaving every other field intact.
@@ -167,7 +173,28 @@ struct SessionRow: Decodable, Identifiable, Equatable {
             agentAvailable: agentAvailable,
             origin: origin,
             subagent: subagent,
-            archived: archived
+            archived: archived,
+            pinned: pinned
+        )
+    }
+
+    /// Copy this row with new archive and pin flags.
+    /// @param archived - the new archive state.
+    /// @param pinned - the new pin state.
+    /// @returns a row differing only in those flags.
+    func withState(archived: Bool, pinned: Bool) -> SessionRow {
+        SessionRow(
+            id: id,
+            title: title,
+            updatedAt: updatedAt,
+            running: running,
+            blank: blank,
+            cwd: cwd,
+            agentAvailable: agentAvailable,
+            origin: origin,
+            subagent: subagent,
+            archived: archived,
+            pinned: pinned
         )
     }
 

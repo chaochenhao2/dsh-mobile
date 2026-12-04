@@ -483,6 +483,37 @@ struct BridgeAPI {
         )
     }
 
+    /// Apply one lifecycle action to a Session.
+    /// @param sessionID - the Session to act on.
+    /// @param action - the action to apply.
+    /// @returns the action's result.
+    func apply(sessionID: String, action: SessionAction) async throws -> SessionActionResult {
+        try await send(
+            "POST",
+            "/api/session/\(escaped(sessionID))/action",
+            body: ["action": action.rawValue],
+            session: Self.session
+        )
+    }
+
+    /// Read a Session's goal, todos, and context pressure.
+    /// @param sessionID - the Session to inspect.
+    /// @returns the available slices.
+    func extras(sessionID: String) async throws -> SessionExtrasPayload {
+        try await send("GET", "/api/session/\(escaped(sessionID))/extras", body: nil, session: Self.session)
+    }
+
+    /// Read the human commands available to one Session.
+    /// @param sessionID - the Session asking.
+    func commands(sessionID: String) async throws -> CommandsPayload {
+        try await send("GET", "/api/session/\(escaped(sessionID))/commands", body: nil, session: Self.session)
+    }
+
+    /// Read the background jobs the Harness is running.
+    func jobs() async throws -> JobsPayload {
+        try await send("GET", "/api/jobs", body: nil, session: Self.session)
+    }
+
     /// Read the approval prompts waiting for a decision.
     func approvals() async throws -> ApprovalsPayload {
         try await send("GET", "/api/approvals", body: nil, session: Self.session)

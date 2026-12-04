@@ -16,6 +16,9 @@ struct SessionsView: View {
     @State private var renameDraft = ""
     /// Question set currently being answered; the sheet is driven by it.
     @State private var activeQuestion: QuestionBatch?
+    /// Session whose detail panel is open.
+    @State private var activeExtras: DeviceSession?
+    @State private var showsJobs = false
     /// Drives navigation; the value is the merged key `deviceId/sessionId`.
     @State private var path: [String] = []
 
@@ -36,23 +39,38 @@ struct SessionsView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 14) {
+                    Button {
+                        showsNewSession = true
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                    }
+                    .disabled(!store.hasAnyOnlineDevice)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            showsJobs = true
+                        } label: {
+                            Label("后台任务", systemImage: "gearshape.2")
+                        }
                         Button {
                             showsDevices = true
                         } label: {
-                            Image(systemName: "desktopcomputer")
+                            Label("设备与配对", systemImage: "desktopcomputer")
                         }
                         Button {
                             showsFiles = true
                         } label: {
-                            Image(systemName: "tray.and.arrow.down")
+                            Label("已下载文件", systemImage: "tray.and.arrow.down")
                         }
+                        Divider()
                         Button {
-                            showsNewSession = true
+                            showsSettings = true
                         } label: {
-                            Image(systemName: "square.and.pencil")
+                            Label("设置", systemImage: "slider.horizontal.3")
                         }
-                        .disabled(!store.hasAnyOnlineDevice)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
                     }
                 }
             }
@@ -127,6 +145,22 @@ struct SessionsView: View {
                         activeQuestion = first
                     }
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
+                }
+            }
+            .sheet(item: $activeExtras) { entry in
+                SessionExtrasSheet(
+                    sessionID: entry.row.id,
+                    title: entry.row.title,
+                    api: BridgeAPI(endpoint: entry.endpoint)
+                )
+            }
+            .sheet(isPresented: $showsJobs) {
+                if let device = store.registry.onlineDevices.first {
+                    JobsView(api: BridgeAPI(endpoint: device.endpoint))
+                } else {
+                    Text("没有在线设备")
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(32)
                 }
             }
             .sheet(item: $activeQuestion) { batch in
@@ -392,6 +426,37 @@ struct SessionsView: View {
                             renameDraft = entry.row.title
                         } label: {
                             Label("重命名", systemImage: "pencil")
+                        }
+                        Button {
+                            activeExtras = entry
+                        } label: {
+                            Label("详情与用量", systemImage: "chart.bar.doc.horizontal")
+                        }
+                        Divider()
+                        Button {
+                            Task {
+                                await store.apply(entry.row.pinned ? .unpin : .pin, to: entry)
+                            }
+                        } label: {
+                            Label(entry.row.pinned ? "取消置顶" : "置顶",
+                                  systemImage: entry.row.pinned ? "pin.slash" : "pin")
+                        }
+                        Button {
+                            Task {
+                                await store.apply(entry.row.archived ? .unarchive : .archive, to: entry)
+                            }
+                        } label: {
+                            Label(entry.row.archived ? "取消归档" : "归档",
+                                  systemImage: entry.row.archived ? "tray.and.arrow.up" : "archivebox")
+                        }
+                        Button {
+                            Task {
+                                if let created = await store.apply(.fork, to: entry) {
+                                    path.append("\(entry.deviceId)/\(created)")
+                                }
+                            }
+                        } label: {
+                            Label("分叉会话", systemImage: "arrow.triangle.branch")
                         }
                     }
                 }

@@ -244,6 +244,51 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Apply a lifecycle action and reflect it in the merged list.
+    ///
+    /// The row is patched in place so the list does not reorder under the person
+    /// while they are looking at it; a fork appends its new Session after a
+    /// refresh because the new row belongs at the top by recency.
+    /// @param entry - the merged row to act on.
+    /// @param action - the action to apply.
+    /// @returns the new Session id for a fork, or nil otherwise.
+    @discardableResult
+    func apply(_ action: SessionAction, to entry: DeviceSession) async -> String? {
+        guard let device = registry.device(id: entry.deviceId) else { return nil }
+        var client = BridgeAPI(endpoint: device.endpoint)
+        client.onRetry = nil
+        do {
+            let result = try await client.apply(sessionID: entry.row.id, action: action)
+            switch action {
+            case .archive, .unarchive:
+                patch(entry) { $0.withState(archived: result.archived ?? false, pinned: $0.pinned) }
+            case .pin, .unpin:
+                patch(entry) { $0.withState(archived: $0.archived, pinned: result.pinned ?? false) }
+            case .fork:
+                await refreshSessions()
+                return result.sessionId
+            }
+            return nil
+        } catch {
+            if RetryPolicy.isCancellation(error) { return nil }
+            lastError = Self.describe(error)
+            return nil
+        }
+    }
+
+    /// Replace one row inside the merged list.
+    /// @param entry - the row being changed.
+    /// @param transform - produces the replacement row.
+    private func patch(_ entry: DeviceSession, _ transform: (SessionRow) -> SessionRow) {
+        guard let index = sessions.firstIndex(where: { $0.id == entry.id }) else { return }
+        sessions[index] = DeviceSession(
+            deviceId: entry.deviceId,
+            deviceName: entry.deviceName,
+            endpoint: entry.endpoint,
+            row: transform(entry.row)
+        )
+    }
+
     /// Answer one approval prompt.
     /// @param prompt - the prompt being decided.
     /// @param allow - whether to grant it once.
