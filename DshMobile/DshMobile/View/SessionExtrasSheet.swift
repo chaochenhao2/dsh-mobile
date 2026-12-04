@@ -153,8 +153,8 @@ struct SessionExtrasSheet: View {
     private func todosCard(_ todos: [SessionTodo]) -> some View {
         card("待办") {
             VStack(alignment: .leading, spacing: 9) {
-                ForEach(Array(todos.enumerated()), id: \.offset) { item in
-                    todoRow(item.element)
+                ForEach(todos.indices, id: \.self) { index in
+                    todoRow(todos[index])
                 }
             }
         }
@@ -184,23 +184,29 @@ struct SessionExtrasSheet: View {
     private var commandsCard: some View {
         card("可用命令") {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(commands.enumerated()), id: \.offset) { item in
-                    let command = item.element
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(command.name)
-                            .font(.system(size: 13, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Theme.textPrimary)
-                        if let description = command.description, !description.isEmpty {
-                            Text(description)
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(commands.indices, id: \.self) { index in
+                    commandRow(commands[index])
                 }
             }
         }
+    }
+
+    /// 一行命令：命令名在上，说明在下。
+    /// @param command - 要呈现的命令。
+    /// @returns 该行的视图。
+    private func commandRow(_ command: HarnessCommand) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(command.name)
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundStyle(Theme.textPrimary)
+            if let description = command.description, !description.isEmpty {
+                Text(description)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// 一张统一风格的卡片：小标题在上，内容在下。
@@ -240,8 +246,8 @@ struct SessionExtrasSheet: View {
                 .frame(width: 16, height: 16)
             Text(todo.content)
                 .font(.system(size: 13))
-                .foregroundStyle(done ? Theme.textTertiary : Theme.textPrimary)
                 .strikethrough(done, color: Theme.textTertiary)
+                .foregroundStyle(done ? Theme.textTertiary : Theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
@@ -302,12 +308,12 @@ struct SessionExtrasSheet: View {
     /// @param goal - 目标。
     /// @returns 有轮次时为「第 3 / 10 轮」这类文案，否则为 nil。
     private func roundsText(for goal: SessionGoal) -> String? {
-        switch (goal.rounds, goal.maxRounds) {
-        case let (rounds?, maxRounds?): return "第 \(rounds) / \(maxRounds) 轮"
-        case let (rounds?, nil): return "第 \(rounds) 轮"
-        case let (nil, maxRounds?): return "上限 \(maxRounds) 轮"
-        default: return nil
+        if let rounds = goal.rounds, let maxRounds = goal.maxRounds {
+            return "第 \(rounds) / \(maxRounds) 轮"
         }
+        if let rounds = goal.rounds { return "第 \(rounds) 轮" }
+        if let maxRounds = goal.maxRounds { return "上限 \(maxRounds) 轮" }
+        return nil
     }
 
     /// 待办状态对应的 SF Symbol。
