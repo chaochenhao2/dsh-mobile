@@ -14,6 +14,53 @@
 
 const fs = require('node:fs')
 
+/**
+ * Blank out comments and string literals, keeping the line structure.
+ *
+ * A word such as "Cross-origin" inside an error message is prose, not a
+ * reference, so it must not count as a use. Regex replacement cannot do this
+ * reliably: an apostrophe in a comment desynchronizes quote pairing, and a
+ * ternary split across lines leaves half a string on each line. A character
+ * scan has no such trouble.
+ *
+ * @param text - the source to strip.
+ * @returns the text with comments and literals replaced by spaces.
+ */
+function stripLiterals(text) {
+  let out = ''
+  let quote = null
+  let lineComment = false
+  let blockComment = false
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]
+    const next = text[index + 1]
+    if (character === '\n') {
+      // A line comment ends with the line; a quoted string or block comment
+      // may continue past it.
+      lineComment = false
+      out += '\n'
+      continue
+    }
+    if (lineComment) { out += ' '; continue }
+    if (blockComment) {
+      if (character === '*' && next === '/') { blockComment = false; out += '  '; index += 1; continue }
+      out += ' '
+      continue
+    }
+    if (quote !== null) {
+      if (character === '\\') { out += '  '; index += 1; continue }
+      if (character === quote) { quote = null; out += ' '; continue }
+      out += ' '
+      continue
+    }
+    if (character === '/' && next === '/') { lineComment = true; out += '  '; index += 1; continue }
+    if (character === '/' && next === '*') { blockComment = true; out += '  '; index += 1; continue }
+    if (character === "'" || character === '"' || character === '`') { quote = character; out += ' '; continue }
+    out += character
+  }
+  return out
+}
+
 const path = process.env.DSH_SCOPE_TARGET ?? 'dsh-mobile-bridge/bridge.js'
 const source = fs.readFileSync(path, 'utf8')
 const lines = source.split('\n')
@@ -69,11 +116,11 @@ for (let index = 0; index < lines.length; index += 1) {
 for (const fn of functions) {
   // Strip string literals before scanning: prose in an error message can contain
   // a watched word such as "Cross-origin" without referring to any variable.
+  // The stripping runs over the whole body rather than line by line, because a
+  // ternary spread across lines puts half a string on each — and a half-stripped
+  // string is what made this check report a failure that did not exist.
   const raw = lines.slice(fn.start + 1, fn.end + 1).join('\n')
-  const body = raw
-    .replace(/`(?:[^`\\]|\\.)*`/g, '``')
-    .replace(/'(?:[^'\\]|\\.)*'/g, "''")
-    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+  const body = stripLiterals(raw)
 
   for (const identifier of WATCHED) {
     // A property read (`row.origin`) and an object key (`origin:`) are not

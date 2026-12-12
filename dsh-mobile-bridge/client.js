@@ -283,20 +283,37 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        // Dictionaries are registered once for the panel's lifetime and disposed
-        // with the plugin.
-        ctx.effect(() => ctx.locale.register(NS, ZH, EN), 'dsh-mobile-bridge: dictionaries')
+        // DSH 0.3 的 locale.register 只接受 (ns, locale, dict) 或 (ns, { locale: dict })，
+        // 旧的 (ns, zhDict, enDict) 会被当成字典条目、把 'panelTitle' 当语言标签而报错。
+        ctx.effect(() => ctx.locale.register(NS, { zh: ZH, en: EN }), 'dsh-mobile-bridge: dictionaries')
         const t = ctx.locale.bind(NS)
 
-        // A global panel is one registration: the `main` keyed slot carries the
-        // body, and the sidebar derives its row and More-menu entry from this
-        // registry. Registering into `sidebar.panellist` as well would add a
-        // second, empty row.
+        // 0.3 起左侧栏入口拆成两个注册：`sidebar.panellist` 里的图标行（导航），
+        // 以及 `main` keyed slot 里同 id 的面板正文。只注册正文的话行不会出现。
+        function BridgeIcon(props) {
+          const size = props?.size ?? 16
+          return h('svg', {
+            width: size,
+            height: size,
+            viewBox: '0 0 16 16',
+            fill: 'none',
+            'aria-hidden': 'true',
+          },
+          h('rect', { x: 4.5, y: 1.5, width: 7, height: 13, rx: 1.6, stroke: 'currentColor', strokeWidth: 1.2 }),
+          h('line', { x1: 6.8, y1: 12.2, x2: 9.2, y2: 12.2, stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }))
+        }
+
+        ctx.effect(() => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: 'mobile-bridge',
+          order: 90,
+          locale: NS,
+          label: () => t('panelTitle'),
+        }, BridgeIcon), 'dsh-mobile-bridge: row')
+
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: 'mobile-bridge',
-          label: () => t('panelTitle'),
-          order: 90,
         }, function Panel(props) {
           // The slot hands a component its own props; the translator is closed
           // over here so the body does not need to look it up again.

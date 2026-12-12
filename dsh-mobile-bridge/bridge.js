@@ -28,8 +28,14 @@ import {
 /** Loader id for the single row this bundle inserts. */
 export const name = 'dsh-mobile-bridge'
 
-/** The Host Session API is the only hard dependency; other services are optional. */
-export const inject = ['sessionController', 'sessions']
+/**
+ * The Host Session API is the only hard dependency.
+ *
+ * `modelController` is optional: it is only needed by the model picker, and a
+ * profile without model routing should still serve Sessions. It is listed so
+ * the service is resolved at load time rather than looked up on a cold request.
+ */
+export const inject = ['sessionController', 'sessions', 'modelController']
 
 /** Bumped when the wire protocol with the iOS app changes incompatibly. */
 const BRIDGE_VERSION = '1.0.0'
@@ -2102,16 +2108,36 @@ async function currentSelection(ctx, sessionId) {
 /**
  * Adapt the Host model catalog for a phone picker.
  *
+ * The catalog lives on `modelController`, not on the Session service, which is
+ * where an earlier version looked for it — the call failed with "not a
+ * function" and the picker showed nothing. The service is resolved here rather
+ * than passed in so the two cannot drift apart again.
+ *
  * The Host catalog already groups by provider and carries reasoning efforts;
  * what the app needs on top is a stable identity per row and the provider's
  * display name flattened onto it, so a list cell can render without walking
  * back up the tree.
+ *
  * @param ctx - the Host plugin context.
- * @param controller - the Host Session API.
  * @returns the catalog plus the provider-level shape the picker renders.
  */
-async function modelCatalogFor(ctx, controller) {
-  const catalog = await controller.modelCatalog()
+async function modelCatalogFor(ctx) {
+  const controller = ctx.get('modelController')
+  if (controller === undefined || typeof controller?.catalog !== 'function') {
+    // A missing service is reported as an empty catalog rather than thrown: the
+    // picker then shows "no models" instead of an opaque 500, and the rest of
+    // the screen keeps working. The shape must stay complete because the app
+    // decodes `default`, `groups` and `failures` as non-optional — an empty
+    // selection is a legal "nothing chosen" answer, a null is not.
+    ctx.logger?.warn?.('dsh-mobile-bridge: modelController.catalog is unavailable')
+    return {
+      default: { provider: '', model: '', reasoningEffort: null },
+      routableProviders: [],
+      groups: [],
+      failures: [],
+    }
+  }
+  const catalog = await controller.catalog()
   const groups = (catalog.groups ?? []).map((group) => ({
     provider: group.id,
     providerName: group.name,
@@ -2138,7 +2164,15 @@ async function modelCatalogFor(ctx, controller) {
     })),
   }))
   return {
-    default: catalog.default,
+    // Rebuilt field by field: the Host may omit the selection entirely on a
+    // fresh profile, and the app requires all three keys.
+    default: {
+      provider: typeof catalog.default?.provider === 'string' ? catalog.default.provider : '',
+      model: typeof catalog.default?.model === 'string' ? catalog.default.model : '',
+      reasoningEffort: typeof catalog.default?.reasoningEffort === 'string'
+        ? catalog.default.reasoningEffort
+        : null,
+    },
     routableProviders: catalog.routableProviders ?? [],
     groups,
     failures: catalog.failures ?? [],
@@ -2713,15 +2747,19 @@ async function handleRequest(ctx, settings, req, res) {
         sendJson(res, 403, { error: 'forbidden', message: 'This endpoint is loopback-only.' })
         return
       }
-      sendJson(res, 200, await panelState(ctx, settings))
+      // CORS 也要带上：桌面 App 的渲染器与桥接不同源（渲染器在
+      // http://127.0.0.1:<host 端口>），不带 access-control-allow-origin 时
+      // fetch 会直接失败成 “Failed to fetch”，面板就永远显示读不到状态。
+      sendJson(res, 200, await panelState(ctx, settings), settings, req.headers.origin)
       return
     }
-    if (!isAuthorized(req, url, settings)) {      sendJson(res, 401, {
+    if (!isAuthorized(req, url, settings)) {
+      sendJson(res, 401, {
         error: 'unauthorized',
         message: settings.auth === 'token'
           ? 'Send the bridge token as `Authorization: Bearer <token>` or `?token=<token>`.'
           : 'Cross-origin access to an open bridge is refused; a browser must call from this machine.',
-      })
+      }, settings, req.headers.origin)
       return
     }
     const controller = ctx.sessionController
@@ -2839,15 +2877,15 @@ async function handleRequest(ctx, settings, req, res) {
       return
     }
     if (segments[1] === 'models' && segments.length === 2) {
-      sendJson(res, 200, await modelCatalogFor(ctx, controller))
+      sendJson(res, 200, await modelCatalogFor(ctx), settings, req.headers.origin)
       return
     }
     if (segments[1] === 'workspaces' && segments.length === 2) {
-      sendJson(res, 200, await workspacesPayload(ctx))
+      sendJson(res, 200, await workspacesPayload(ctx), settings, req.headers.origin)
       return
     }
     if (segments[1] === 'modes' && segments.length === 2) {
-      sendJson(res, 200, await presetsPayload(ctx))
+      sendJson(res, 200, await presetsPayload(ctx), settings, req.headers.origin)
       return
     }
     if (segments[1] === 'permissions' && segments.length === 2) {
@@ -3122,7 +3160,7 @@ async function handleRequest(ctx, settings, req, res) {
           })
           return
         }
-        sendJson(res, 200, permissionsPayload(ctx, session))
+      sendJson(res, 200, permissionsPayload(ctx, session), settings, req.headers.origin)
         return
       }
       if (tail === 'model' && req.method === 'POST') {
@@ -3141,7 +3179,7 @@ async function handleRequest(ctx, settings, req, res) {
         })
         // Re-read the projection so the caller gets the selection that is
         // actually installed, including an adapter-resolved default effort.
-        sendJson(res, 200, { ...result, current: await currentSelection(ctx, sessionId) })
+      sendJson(res, 200, { ...result, current: await currentSelection(ctx, sessionId) }, settings, req.headers.origin)
         return
       }
     }

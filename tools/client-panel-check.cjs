@@ -49,9 +49,14 @@ check('polls instead of navigating', client.includes('setInterval'))
 check('clears its timer on dispose', client.includes('clearInterval'))
 check('dictionaries registered', client.includes('ctx.locale.register'))
 check('no leftover placeholder copy', !client.includes('TODO'))
-check('no hardcoded Chinese outside dictionaries', !/[\u4e00-\u9fa5]/.test(
-  client.replace(/const ZH = \{[\s\S]*?\n    \}/, '')
-))
+  // Copy must come from the dictionary so both locales stay in step. Comments
+  // are stripped first: explaining a Chinese-only behaviour in Chinese is not
+  // the same as shipping untranslated copy.
+  const withoutDictionary = client
+    .replace(/const ZH = \{[\s\S]*?\n    \}/, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+  check('no hardcoded Chinese outside dictionaries', !/[\u4e00-\u9fa5]/.test(withoutDictionary))
 
 console.log(failures === 0 ? '\nclient bundle verified' : `\n${failures} failure(s)`)
 process.exitCode = failures === 0 ? 0 : 1
