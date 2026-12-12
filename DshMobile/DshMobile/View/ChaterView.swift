@@ -697,8 +697,7 @@ struct ChaterContextSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 SectionLabel(text: "上下文统计")
                 statRow("消息数", context.stats.messageCount)
-                statRow("工具调用数", count(context.stats.toolCalls))
-                statRow("被移除的工具调用", context.stats.droppedCount)
+                statRow("工具调用数（含完整记录）", context.stats.toolCount)
                 statRow("正在运行的工具", context.stats.runningCount)
             }
         }
@@ -709,7 +708,7 @@ struct ChaterContextSheet: View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
                 SectionLabel(text: "说明")
-                Text("工具调用已从上下文中移除，Chater 无法执行操作。")
+                Text("Chater 能看到工具调用的完整记录（名称、参数、结果），但它自己的工具列表是空的，无法执行任何操作。")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -734,15 +733,5 @@ struct ChaterContextSheet: View {
                 .font(.system(size: 13, design: .monospaced))
                 .foregroundStyle(Theme.textPrimary)
         }
-    }
-
-    /// 把可能为空的计数补成 0。
-    ///
-    /// `ChaterStats` 的字段由另一个文件提供，这里用可选参数接住，那边写成
-    /// `Int` 还是 `Int?` 都能编译。
-    /// @param value - 原始计数。
-    /// @returns 可以显示的数量。
-    private func count(_ value: Int?) -> Int {
-        value ?? 0
     }
 }

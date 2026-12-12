@@ -86,6 +86,11 @@ struct ChaterClient {
         request.setValue("Bearer \(provider.apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
 
+        // No `tools` field, and that is the whole point: the companion's toolset
+        // is empty, so a provider cannot offer it a call and it cannot make one.
+        // The transcript it receives still describes every tool call the agent
+        // made, which is the difference between knowing what happened and being
+        // able to do something about it.
         let payload: [String: Any] = [
             "model": model,
             "messages": messages.map { ["role": $0.role, "content": $0.content] },

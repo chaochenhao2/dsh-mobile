@@ -46,8 +46,12 @@ console.log('declarations:')
   check('ChaterContext has displayTitle', /var displayTitle: String/.test(context))
   check('ChaterStats has statusLine', /var statusLine: String/.test(context))
   check('ChaterStats has messageCount', /var messageCount: Int/.test(context))
-  check('ChaterStats has droppedCount', /var droppedCount: Int/.test(context))
+  check('ChaterStats has toolCount', /var toolCount: Int/.test(context))
   check('ChaterStats has runningCount', /var runningCount: Int/.test(context))
+  check('ChaterEntry keeps arguments', /let arguments: String\?/.test(context))
+  check('ChaterEntry keeps result', /let result: String\?/.test(context))
+  check('ChaterEntry keeps reason', /let reason: String\?/.test(context))
+  check('ChaterEntry has statusLabel', /var statusLabel: String/.test(context))
 
   check('ChaterStore has open', /func open\(sessionId: String, title: String\)/.test(store))
   check('ChaterStore has append', /func append\(_ message: ChaterMessage\)/.test(store))
@@ -109,6 +113,20 @@ console.log('no stale names:')
     (client.match(/static func fetchModels/g) ?? []).length === 1)
   check('ChaterView does not construct ChaterClient without a model',
     !/ChaterClient\(provider:\s*\w+\)/.test(view))
+}
+
+console.log('no tools offered:')
+{
+  const client = read('client')
+  // The provider request must not carry a tool definition, or the companion
+  // could be handed an action it then believes it can take.
+  check('the request body has no tools key',
+    !/"tools"\s*:/.test(client) && !/tool_choice/.test(client))
+  const context = read('context')
+  check('the prompt says the toolset is empty',
+    /工具列表是空的/.test(context))
+  check('the prompt says the record is readable',
+    /能看到.*工具调用的完整记录/.test(context))
 }
 
 console.log('ios 16:')

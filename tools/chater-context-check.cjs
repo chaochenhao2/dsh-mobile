@@ -1,10 +1,10 @@
 /**
  * Verify what the companion receives from the bridge.
  *
- * The companion is told it cannot act, so the material it gets must not contain
- * tool payloads — handing it output it cannot reproduce invites invention. What
- * it must keep is the fact that something is still running, because that is the
- * one thing a companion can say that the person cannot already see.
+ * Two separate things must hold, and they are easy to conflate: the record of
+ * what tools did is kept in full, and the companion's own toolset is empty.
+ * Dropping the record would leave nothing specific to talk about; keeping the
+ * ability would let a companion promise work it cannot do.
  */
 
 const fs = require('node:fs')
@@ -50,36 +50,56 @@ function check(label, ok, detail) {
   console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${label}${ok || !detail ? '' : ` — ${detail}`}`)
 }
 
-console.log('tool removal:')
+console.log('the record is kept in full:')
 {
   const result = contextForCompanion([
     { role: 'user', text: 'run the tests' },
     {
       role: 'tool',
-      tool: { name: 'bash', arguments: '{"command":"npm test"}', status: 'done', result: 'SECRET OUTPUT' },
+      tool: {
+        name: 'bash',
+        arguments: '{"command":"npm test"}',
+        status: 'done',
+        result: 'Tests pass, 42 assertions',
+      },
     },
     { role: 'assistant', text: 'Tests pass.' },
   ])
-  const serialized = JSON.stringify(result.entries)
-  check('tool result is gone', !serialized.includes('SECRET OUTPUT'))
-  check('tool arguments are gone', !serialized.includes('npm test'))
-  check('the call is counted', result.stats.toolCalls === 1 && result.stats.droppedToolCalls === 1)
+  const entry = result.entries.find((candidate) => candidate.role === 'tool')
+  check('the call is present', entry !== undefined)
+  check('the name survives', entry?.name === 'bash')
+  check('the arguments survive', entry?.arguments === '{"command":"npm test"}')
+  check('the result survives', entry?.result === 'Tests pass, 42 assertions')
+  check('the status survives', entry?.status === 'done')
+  check('nothing was dropped', result.stats.droppedToolCalls === 0)
+  check('the call is counted', result.stats.toolCalls === 1)
   check('user and assistant survive', result.stats.messages === 2)
 }
 
-console.log('running tools:')
+console.log('a failed call keeps its reason:')
 {
   const result = contextForCompanion([
-    { role: 'user', text: 'go' },
-    { role: 'tool', tool: { name: 'bash', arguments: '{}', status: 'running', result: null } },
+    {
+      role: 'tool',
+      tool: { name: 'read', arguments: '{}', status: 'error', result: 'ENOENT', reason: 'not-found' },
+    },
   ])
-  check('running count reported', result.stats.runningTools === 1)
   const entry = result.entries.find((candidate) => candidate.role === 'tool')
-  check('running call keeps its name', entry?.name === 'bash')
-  check('running call says it is still running', entry?.status === 'still running')
-  check('a finished call is not listed', contextForCompanion([
-    { role: 'tool', tool: { name: 'bash', status: 'done', result: 'x' } },
-  ]).entries.length === 0)
+  check('the error result survives', entry?.result === 'ENOENT')
+  check('the reason survives', entry?.reason === 'not-found')
+  check('the status is error', entry?.status === 'error')
+}
+
+console.log('running calls:')
+{
+  const result = contextForCompanion([
+    { role: 'tool', tool: { name: 'bash', arguments: '{}', status: 'running', result: null } },
+    { role: 'tool', tool: { name: 'grep', arguments: '{}', status: 'done', result: 'x' } },
+  ])
+  check('two calls are present', result.entries.filter((entry) => entry.role === 'tool').length === 2)
+  check('running count reported', result.stats.runningTools === 1)
+  check('a running call reports no result', result.entries[0].result === '')
+  check('a finished call is still listed', result.entries[1].status === 'done')
 }
 
 console.log('live message:')
@@ -102,11 +122,9 @@ console.log('skipping empties:')
     { role: 'notice', text: 'context injected' },
     { role: 'assistant', text: '', reasoning: '' },
     { role: 'user', text: '' },
-    { role: 'tool', tool: { name: 'x', status: 'done', result: 'y' } },
   ])
   check('empty messages skipped', result.stats.messages === 0)
   check('notice kept', result.entries.some((entry) => entry.role === 'notice'))
-  check('tool not turned into a message', !result.entries.some((entry) => entry.role === 'tool'))
 }
 
 console.log('robustness:')
@@ -114,6 +132,8 @@ console.log('robustness:')
   check('empty input is safe', contextForCompanion([]).entries.length === 0)
   check('null node is skipped', contextForCompanion([null, undefined]).entries.length === 0)
   check('missing tool object is safe', contextForCompanion([{ role: 'tool' }]).stats.toolCalls === 1)
+  check('partial tool object yields empty strings',
+    contextForCompanion([{ role: 'tool' }]).entries[0].arguments === '')
 }
 
 fs.rmSync(harnessPath, { force: true })

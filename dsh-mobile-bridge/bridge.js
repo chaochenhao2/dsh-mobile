@@ -2606,33 +2606,45 @@ async function readSession(controller, sessionId, signal) {
 /**
  * Turn a transcript node list into the chat material a companion needs.
  *
- * Tools are removed rather than summarized: the companion is told it cannot act,
- * so carrying tool payloads would only invite it to reason about results it
- * cannot reproduce. A tool call that never reported a result is recorded as
- * still running, because "the agent is in the middle of something" is exactly
- * the fact a companion must not contradict.
+ * Tool calls are carried through in full — name, arguments, result, status —
+ * because they are part of what happened and the person may well want to talk
+ * about them. What the companion does NOT get is the ability to call one: the
+ * prompt states that its toolset is empty, so a call it describes can never be
+ * mistaken for a call it made.
+ *
+ * Those are two different things, and conflating them loses the reason the
+ * person opened the companion. "Why did that command fail?" needs the command
+ * and its error; it does not need the companion to be able to re-run it.
+ *
+ * A call that never reported a result is marked still running, because "the
+ * agent is in the middle of something" is exactly the fact a companion must not
+ * contradict.
  *
  * The live assistant node is included on purpose: a person who opens the
  * companion while the agent is mid-sentence is asking about that sentence.
  *
  * @param nodes - transcript nodes in display order.
- * @returns `entries` for the companion prompt plus a count of what was dropped.
+ * @returns `entries` for the companion prompt plus counts describing them.
  */
 function contextForCompanion(nodes) {
   const entries = []
   let toolCalls = 0
-  let droppedToolCalls = 0
   let runningTools = 0
 
   for (const node of nodes) {
     if (node?.role === 'tool') {
       toolCalls += 1
-      droppedToolCalls += 1
-      const status = node.tool?.status
-      if (status === 'running') {
-        runningTools += 1
-        entries.push({ role: 'tool', name: node.tool?.name ?? 'tool', status: 'still running' })
-      }
+      const tool = node.tool ?? {}
+      const status = typeof tool.status === 'string' ? tool.status : 'unknown'
+      if (status === 'running') runningTools += 1
+      entries.push({
+        role: 'tool',
+        name: typeof tool.name === 'string' && tool.name !== '' ? tool.name : 'tool',
+        arguments: typeof tool.arguments === 'string' ? tool.arguments : '',
+        status,
+        result: typeof tool.result === 'string' ? tool.result : '',
+        ...(typeof tool.reason === 'string' && tool.reason !== '' ? { reason: tool.reason } : {}),
+      })
       continue
     }
     if (node?.role === 'user' || node?.role === 'assistant') {
@@ -2660,7 +2672,9 @@ function contextForCompanion(nodes) {
     stats: {
       messages: entries.filter((entry) => entry.role === 'user' || entry.role === 'assistant').length,
       toolCalls,
-      droppedToolCalls,
+      // Kept in the payload because the app still shows the count, but nothing
+      // is dropped any more.
+      droppedToolCalls: 0,
       runningTools,
     },
   }
