@@ -514,6 +514,18 @@ struct BridgeAPI {
         try await send("GET", "/api/jobs", body: nil, session: Self.session)
     }
 
+    /// Read the material the companion chats from.
+    ///
+    /// This is a one-shot snapshot, taken when the companion is opened. The
+    /// bridge strips tool payloads and keeps only their names and status, so the
+    /// companion can mention "a command is still running" without being handed
+    /// output it cannot act on.
+    /// @param sessionID - the Session to read.
+    /// @returns the snapshot.
+    func chaterContext(sessionID: String) async throws -> ChaterContext {
+        try await send("GET", "/api/session/\(escaped(sessionID))/context", body: nil, session: Self.session)
+    }
+
     /// Read the approval prompts waiting for a decision.
     func approvals() async throws -> ApprovalsPayload {
         try await send("GET", "/api/approvals", body: nil, session: Self.session)

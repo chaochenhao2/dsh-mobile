@@ -20,6 +20,16 @@ struct ChatView: View {
     @State private var showsFileImporter = false
     @State private var photoSelection: [PhotosPickerItem] = []
     @FocusState private var isComposerFocused: Bool
+    /// Whether the companion sheet is open.
+    @State private var showsChater = false
+    /// The Session this screen shows, kept for the companion's context read.
+    private let sessionID: String
+    /// The transport this Session's companion reads its context over.
+    private let endpoint: Endpoint
+    /// The provider list the companion chats through.
+    @ObservedObject private var providers = ProviderStore.shared
+    /// The local companion conversation for this Session.
+    @StateObject private var chaterStore = ChaterStore()
 
     /// Whether the composer has anything to send.
     private var canSend: Bool {
@@ -34,6 +44,8 @@ struct ChatView: View {
 
     init(sessionID: String, title: String, endpoint: Endpoint) {
         self.title = title
+        self.sessionID = sessionID
+        self.endpoint = endpoint
         // The store is built first so the transport's retry reporter can call
         // back into it; `ChatStore.api` is immutable and holds a copy of the
         // struct, so the closure must be installed before that copy is made.
@@ -45,6 +57,38 @@ struct ChatView: View {
         _chat = StateObject(wrappedValue: store)
     }
 
+    /// The floating control that opens the companion.
+    ///
+    /// Shows the agent's live state so opening it is an informed choice: a
+    /// person is more likely to want to talk about a turn that is running than
+    /// one that has stopped.
+    private var chaterButton: some View {
+        Button {
+            showsChater = true
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                    .font(.system(size: 15, weight: .medium))
+                if chat.isRunning {
+                    Circle()
+                        .fill(Theme.success)
+                        .frame(width: 6, height: 6)
+                }
+                Text("Chater")
+                    .font(.system(size: 14, weight: .medium))
+            }
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                Capsule()
+                    .fill(Theme.surfaceRaised)
+                    .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+            )
+            .shadow(color: Color.black.opacity(0.25), radius: 8, y: 3)
+        }
+    }
+
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
@@ -52,6 +96,23 @@ struct ChatView: View {
                 transcript
                 composer
             }
+        }
+        // The companion button floats over the transcript rather than living in
+        // the toolbar: it is a second way to talk about this Session, not a
+        // Session control, and the toolbar is already full.
+        .overlay(alignment: .bottomTrailing) {
+            chaterButton
+                .padding(.trailing, 16)
+                .padding(.bottom, 96)
+        }
+        .sheet(isPresented: $showsChater) {
+            ChaterView(
+                sessionID: sessionID,
+                sessionTitle: title,
+                api: BridgeAPI(endpoint: endpoint),
+                providers: providers,
+                store: chaterStore
+            )
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)

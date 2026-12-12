@@ -2603,6 +2603,69 @@ async function readSession(controller, sessionId, signal) {
   }
 }
 
+/**
+ * Turn a transcript node list into the chat material a companion needs.
+ *
+ * Tools are removed rather than summarized: the companion is told it cannot act,
+ * so carrying tool payloads would only invite it to reason about results it
+ * cannot reproduce. A tool call that never reported a result is recorded as
+ * still running, because "the agent is in the middle of something" is exactly
+ * the fact a companion must not contradict.
+ *
+ * The live assistant node is included on purpose: a person who opens the
+ * companion while the agent is mid-sentence is asking about that sentence.
+ *
+ * @param nodes - transcript nodes in display order.
+ * @returns `entries` for the companion prompt plus a count of what was dropped.
+ */
+function contextForCompanion(nodes) {
+  const entries = []
+  let toolCalls = 0
+  let droppedToolCalls = 0
+  let runningTools = 0
+
+  for (const node of nodes) {
+    if (node?.role === 'tool') {
+      toolCalls += 1
+      droppedToolCalls += 1
+      const status = node.tool?.status
+      if (status === 'running') {
+        runningTools += 1
+        entries.push({ role: 'tool', name: node.tool?.name ?? 'tool', status: 'still running' })
+      }
+      continue
+    }
+    if (node?.role === 'user' || node?.role === 'assistant') {
+      const text = typeof node.text === 'string' ? node.text : ''
+      const reasoning = typeof node.reasoning === 'string' ? node.reasoning : ''
+      if (text === '' && reasoning === '') continue
+      entries.push({
+        role: node.role,
+        text,
+        // Only the live node carries a partial flag; a committed message is
+        // whole even when the turn that produced it is still running.
+        partial: node.role === 'assistant' && node.streaming === true,
+        ...(reasoning === '' ? {} : { reasoning }),
+      })
+      continue
+    }
+    if (node?.role === 'notice') {
+      const text = typeof node.text === 'string' ? node.text : ''
+      if (text !== '') entries.push({ role: 'notice', text })
+    }
+  }
+
+  return {
+    entries,
+    stats: {
+      messages: entries.filter((entry) => entry.role === 'user' || entry.role === 'assistant').length,
+      toolCalls,
+      droppedToolCalls,
+      runningTools,
+    },
+  }
+}
+
 // ---------------------------------------------------------------------------
 // HTTP surface
 // ---------------------------------------------------------------------------
@@ -2929,6 +2992,25 @@ async function handleRequest(ctx, settings, req, res) {
       }
       if (tail === 'uploads' && req.method === 'GET') {
         await listUploads(ctx, settings, controller, res, sessionId, req.headers.origin)
+        return
+      }
+      // The companion reads the Session once, at the moment it is opened, and
+      // keeps its own conversation from then on. Nothing here writes to the
+      // Session, so opening the companion can never disturb the agent's turn.
+      if (tail === 'context' && req.method === 'GET') {
+        const signal = new AbortController().signal
+        const [page, state, title] = await Promise.all([
+          readSession(controller, sessionId, signal),
+          controller.state({ sessionId }, signal),
+          titleOf(controller, sessionId, signal),
+        ])
+        const context = contextForCompanion(page.nodes)
+        sendJson(res, 200, {
+          sessionId,
+          title,
+          state,
+          ...context,
+        }, settings, req.headers.origin)
         return
       }
       if (tail === 'prompt' && req.method === 'POST') {
