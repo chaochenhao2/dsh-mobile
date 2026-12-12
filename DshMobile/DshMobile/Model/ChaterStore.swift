@@ -3,13 +3,29 @@ import Foundation
 /// One message in a Chater conversation.
 struct ChaterMessage: Codable, Identifiable, Equatable {
     let id: UUID
-    /// `user` or `assistant`.
+    /// `user`, `assistant`, or `context`.
+    ///
+    /// `context` is material the app inserted, not something the person typed:
+    /// it carries the part of the agent's Session that moved since the last
+    /// question. Keeping it a separate role means the transcript can draw it
+    /// differently while the wire still sends it as the person's turn.
     let role: String
     let text: String
     let createdAt: Date
 
     /// Whether this message came from the person.
     var isUser: Bool { role == "user" }
+
+    /// Whether this message is inserted Session material.
+    var isContext: Bool { role == "context" }
+
+    /// The role to send to the provider.
+    ///
+    /// A provider accepts only `user` and `assistant`. Inserted context is
+    /// framed as the person's own words because that is the only way to hand a
+    /// chat model a block of background without inventing a system turn partway
+    /// down the conversation.
+    var wireRole: String { isContext ? "user" : role }
 
     /// Build a message, stamping it with the current time.
     /// @param role - `user` or `assistant`.
@@ -62,6 +78,48 @@ struct ChaterConversation: Codable, Equatable {
     var messages: [ChaterMessage]
     /// When the conversation last changed.
     var updatedAt: Date
+    /// Fingerprints of the Session entries already handed to the model.
+    ///
+    /// Stored rather than derived because the conversation outlives the reason
+    /// it was read: reopening the companion must not re-append material the
+    /// model has already seen. An older conversation decodes with an empty list,
+    /// which simply reports everything as new once and then settles.
+    var delivered: [String]
+
+    /// Build a conversation, defaulting the delivery record.
+    /// @param sessionId - the Session it belongs to.
+    /// @param title - the Session's title.
+    /// @param messages - the messages so far.
+    /// @param updatedAt - when it last changed.
+    /// @param delivered - fingerprints already handed over.
+    init(
+        sessionId: String,
+        title: String,
+        messages: [ChaterMessage],
+        updatedAt: Date,
+        delivered: [String] = []
+    ) {
+        self.sessionId = sessionId
+        self.title = title
+        self.messages = messages
+        self.updatedAt = updatedAt
+        self.delivered = delivered
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sessionId, title, messages, updatedAt, delivered
+    }
+
+    /// Decode, treating a missing delivery record as "nothing sent yet".
+    /// @param decoder - the decoder to read from.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = (try? container.decode(String.self, forKey: .sessionId)) ?? ""
+        title = (try? container.decode(String.self, forKey: .title)) ?? ""
+        messages = (try? container.decode([ChaterMessage].self, forKey: .messages)) ?? []
+        updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? Date()
+        delivered = (try? container.decode([String].self, forKey: .delivered)) ?? []
+    }
 }
 
 /// Persists Chater conversations on the phone.
@@ -82,6 +140,9 @@ final class ChaterStore: ObservableObject {
 
     /// Every stored conversation, newest first.
     @Published private(set) var conversations: [ChaterConversation] = []
+
+    /// Fingerprints of the Session entries already handed to the model.
+    @Published private(set) var delivered: [String] = []
 
     /// The defaults key holding every conversation.
     private static let storageKey = "chater.conversations"
@@ -123,19 +184,40 @@ final class ChaterStore: ObservableObject {
         self.title = title
         if let index = conversations.firstIndex(where: { $0.sessionId == sessionId }) {
             messages = conversations[index].messages
+            delivered = conversations[index].delivered
         } else {
             messages = []
+            delivered = []
             conversations.insert(
                 ChaterConversation(
                     sessionId: sessionId,
                     title: title,
                     messages: [],
-                    updatedAt: Date()
+                    updatedAt: Date(),
+                    delivered: []
                 ),
                 at: 0
             )
             persist()
         }
+    }
+
+    /// Record that these entries have been handed to the model.
+    ///
+    /// The list grows rather than being replaced, because entries are appended
+    /// to an ongoing conversation: forgetting an early one would make it look
+    /// new again on a later send and duplicate it.
+    /// @param fingerprints - the fingerprints just delivered.
+    func markDelivered(_ fingerprints: [String]) {
+        guard !fingerprints.isEmpty else { return }
+        var known = Set(delivered)
+        var added = false
+        for fingerprint in fingerprints where !known.contains(fingerprint) {
+            known.insert(fingerprint)
+            delivered.append(fingerprint)
+            added = true
+        }
+        if added { save() }
     }
 
     /// Append one message and save.
@@ -180,6 +262,7 @@ final class ChaterStore: ObservableObject {
         if let index = conversations.firstIndex(where: { $0.sessionId == sessionId }) {
             conversations[index].messages = messages
             conversations[index].title = title
+            conversations[index].delivered = delivered
             conversations[index].updatedAt = Date()
         } else {
             conversations.append(
@@ -187,7 +270,8 @@ final class ChaterStore: ObservableObject {
                     sessionId: sessionId,
                     title: title,
                     messages: messages,
-                    updatedAt: Date()
+                    updatedAt: Date(),
+                    delivered: delivered
                 )
             )
         }
@@ -195,14 +279,21 @@ final class ChaterStore: ObservableObject {
     }
 
     /// Empty the open conversation.
+    ///
+    /// The delivery record is cleared with it: the next question re-reads the
+    /// Session from scratch, so everything counts as new again. Keeping the old
+    /// fingerprints would silently suppress the very transcript the person just
+    /// asked to start over from.
     func clear() {
         messages = []
+        delivered = []
         save()
     }
 
     /// Delete every stored conversation.
     func clearAll() {
         messages = []
+        delivered = []
         conversations = []
         defaults.removeObject(forKey: Self.storageKey)
     }

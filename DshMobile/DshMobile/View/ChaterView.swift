@@ -3,14 +3,16 @@ import SwiftUI
 
 /// Chater 聊天界面：用一个完全独立的本机模型陪用户聊天，同时知道主 Agent 在做什么。
 ///
-/// 这个界面不驱动主会话：上下文只是打开时读到的一份快照，工具调用已经被桥接
-/// 去掉了，所以整个界面没有任何「执行」入口，只有聊天、清空和查看统计。
+/// 这个界面不驱动主会话：上下文是只读的。打开时读一份快照交给模型，之后每次提问
+/// 前再读一次，把这段时间新增的部分作为一条独立的上下文消息追加进来，所以对话读起
+/// 来是「原上下文 → 我的问题 → Chater 的回答 → 新上下文 → 下一个问题」。没有新增
+/// 就什么都不插。工具调用只作为记录出现在上下文里，这个界面没有任何「执行」入口。
 struct ChaterView: View {
     /// 被聊到的会话标识，用来拉取上下文快照。
     private let sessionID: String
     /// 会话标题，上下文还没读回来时先用它当抬头。
     private let sessionTitle: String
-    /// 桥接客户端，只用来读一次上下文快照。
+    /// 桥接客户端，用来读上下文：打开时一次，之后每次提问前再一次。
     private let api: BridgeAPI
     /// 供应商仓库，提供当前选中的供应商与模型。
     @ObservedObject private var providers: ProviderStore
@@ -253,12 +255,12 @@ struct ChaterView: View {
     // MARK: - 聊天
 
     /// 聊天界面的三块：上下文条、消息列表、输入栏。
-    /// @param context - 打开时读到的主会话快照。
+    /// @param context - 打开时读到的主会话快照，也是刷新后最近的一份。
     private func chatBody(_ context: ChaterContext) -> some View {
         VStack(spacing: 0) {
             contextBar(context)
-            transcript(context)
-            composer(context)
+            transcript()
+            composer()
         }
     }
 
@@ -299,13 +301,12 @@ struct ChaterView: View {
     }
 
     /// 消息列表：气泡、空态引导和自动滚动。
-    /// @param context - 当前快照，空态里的建议问题发送时要用。
-    private func transcript(_ context: ChaterContext) -> some View {
+    private func transcript() -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if store.messages.isEmpty {
-                        emptyState(context)
+                        emptyState()
                             .padding(.top, 20)
                     } else {
                         ForEach(store.messages) { message in
@@ -342,15 +343,50 @@ struct ChaterView: View {
         }
     }
 
-    /// 画一条消息气泡：用户靠右、助手靠左。
+    /// 画一条消息气泡：用户靠右、助手靠左、追加的上下文居中通栏。
     /// @param message - 要显示的消息。
     @ViewBuilder
     private func bubble(_ message: ChaterMessage) -> some View {
-        if message.isUser {
+        if message.isContext {
+            contextBubble(message)
+        } else if message.isUser {
             userBubble(message)
         } else {
             assistantBubble(message)
         }
+    }
+
+    /// 追加上下文的通栏卡片。
+    ///
+    /// 它不是谁说的话，所以既不该靠右（会被当成用户的提问），也不该用助手气泡
+    /// （会被当成 Chater 的回答）。整块降饱和、加边框，读起来像插在对话里的
+    /// 一段记录。
+    /// @param message - 承载上下文的本地消息。
+    private func contextBubble(_ message: ChaterMessage) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Theme.textTertiary)
+                Text("主 Agent 新进展")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.textTertiary)
+                Spacer(minLength: 0)
+            }
+            Text(message.text)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surfaceRaised.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        )
     }
 
     /// 用户气泡：强调色底、白字、靠右。
@@ -412,8 +448,7 @@ struct ChaterView: View {
     }
 
     /// 空态引导：一句说明加几个可以直接点的问题。
-    /// @param context - 当前快照，点问题时会作为系统提示的一部分发出去。
-    private func emptyState(_ context: ChaterContext) -> some View {
+    private func emptyState() -> some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("你可以问我主 Agent 现在在做什么")
@@ -428,7 +463,7 @@ struct ChaterView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Self.suggestions, id: \.self) { question in
                     Button {
-                        send(question, context: context)
+                        Task { await send(question) }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "sparkles")
@@ -458,8 +493,7 @@ struct ChaterView: View {
     }
 
     /// 底部输入栏：最多五行的输入框，以及发送或停止按钮。
-    /// @param context - 当前快照，发送时拼进系统提示。
-    private func composer(_ context: ChaterContext) -> some View {
+    private func composer() -> some View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let canSend = !trimmed.isEmpty && !isStreaming
         return VStack(spacing: 8) {
@@ -489,7 +523,7 @@ struct ChaterView: View {
                     .accessibilityLabel("停止回复")
                 } else {
                     Button {
-                        send(draft, context: context)
+                        submit()
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 16, weight: .bold))
@@ -540,10 +574,48 @@ struct ChaterView: View {
         }
     }
 
+    /// 再读一次主会话，取出这段时间新增的部分。
+    ///
+    /// 读失败不算致命：用户的问题已经打好了，因为一次刷新失败就不让他提问是
+    /// 更差的结果。这里静默返回 nil，那一轮就当作没有新上下文。
+    ///
+    /// 只读取不记账：调用方把返回的文本真正追加进对话之后才登记指纹，否则一次
+    /// 渲染失败会让那部分内容被永久跳过。
+    /// @returns 新增的条目和它们渲染成的文本；没有新增时为 nil。
+    private func refreshContext() async -> (entries: [ChaterEntry], block: String)? {
+        let loaded: ChaterContext
+        do {
+            loaded = try await api.chaterContext(sessionID: sessionID)
+        } catch {
+            return nil
+        }
+        // 刷新的结果就是最新状态，让顶部那条状态行跟着变。
+        context = loaded
+        let fresh = loaded.freshEntries(since: store.delivered)
+        guard !fresh.isEmpty else { return nil }
+        let block = loaded.rendered(entries: fresh)
+        guard !block.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        // 带上标题，模型才知道这段不是用户打的字——系统提示里正是这么说的。
+        return (fresh, "【主 Agent 新进展】\n" + block)
+    }
+
+    /// 提交输入框里的话。
+    ///
+    /// 拉取新上下文必须发生于「提问」之前，而追加消息又要保持同步顺序，所以这里
+    /// 先取快照、再一次性把「新上下文 → 问题」按顺序落到本地记录里。
+    private func submit() {
+        let text = draft
+        Task { await send(text) }
+    }
+
     /// 把一句话发给 Chater 并开始流式接收回复。
+    ///
+    /// 发送前会先向桥接再读一次主会话：这期间主 Agent 可能又做了事情。新增的
+    /// 那部分作为一条独立的「上下文」消息插在提问之前，所以对话读起来是
+    /// 「原上下文 → 我的问题 → Chater 的回答 → 新上下文 → 下一个问题」。
+    /// 没有新内容就什么都不插。
     /// @param text - 用户要说的话，来自输入框或空态里的建议。
-    /// @param context - 当前快照，会拼进系统提示。
-    private func send(_ text: String, context: ChaterContext) {
+    private func send(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isStreaming else { return }
         guard let provider = providers.selectedProvider() else {
@@ -555,22 +627,41 @@ struct ChaterView: View {
             sendError = "还没有选择模型，先去配置一个。"
             return
         }
+        // 首轮必须拿到快照才能开始，否则模型不知道自己被打开在什么场景里。
+        guard let base = context else {
+            sendError = "还没有读到主会话上下文，稍等再试。"
+            return
+        }
 
         sendError = nil
         draft = ""
         isComposerFocused = false
 
-        // 历史在追加占位的空助手消息之前取好，占位只用来承接流式文字。
-        store.append(ChaterMessage(role: "user", text: trimmed))
+        // 首轮：整份快照已经通过系统提示交给模型，把它记为已投递；这一轮不再
+        // 追加任何东西，否则同样的内容会在开屏第一句话里出现两遍。
+        let isFirstSend = store.messages.isEmpty
+        if isFirstSend {
+            store.markDelivered(base.fingerprints)
+            store.append(ChaterMessage(role: "user", text: trimmed))
+        } else {
+            // 之后每轮：先看主会话有没有动，把新增的部分作为一条独立的上下文消息
+            // 插在提问之前，对话顺序才和示意图一致。没有新增就什么都不追加。
+            if let update = await refreshContext() {
+                store.append(ChaterMessage(role: "context", text: update.block))
+                store.markDelivered(update.entries.map { $0.fingerprint })
+            }
+            store.append(ChaterMessage(role: "user", text: trimmed))
+        }
+
         var wire: [ChaterWireMessage] = [
             ChaterWireMessage(
                 role: "system",
-                content: context.systemPrompt + "\n\n" + context.transcriptBlock
+                content: base.systemPrompt + "\n\n" + base.transcriptBlock
             )
         ]
         wire += store.messages
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .map { ChaterWireMessage(role: $0.role, content: $0.text) }
+            .map { ChaterWireMessage(role: $0.wireRole, content: $0.text) }
         store.append(ChaterMessage(role: "assistant", text: ""))
 
         streamGeneration += 1

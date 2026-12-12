@@ -7,6 +7,10 @@ import Foundation
 /// companion lacks is not the record but the ability: its toolset is empty, so
 /// nothing it says can be mistaken for something it did.
 struct ChaterEntry: Decodable, Equatable {
+    /// The event that produced this entry, when the bridge knew it.
+    ///
+    /// Null for the assistant message still being generated: it has no event yet.
+    let seq: Int?
     /// `user`, `assistant`, `notice`, or `tool`.
     let role: String
     /// The visible text. Empty for a tool call.
@@ -31,6 +35,36 @@ struct ChaterEntry: Decodable, Equatable {
         if let text, !text.isEmpty { return text }
         if let reasoning, !reasoning.isEmpty { return reasoning }
         return ""
+    }
+
+    /// A stable identity for this entry across reads.
+    ///
+    /// `seq` alone will not do: the assistant message being generated has no
+    /// event to point at, and when the turn commits, the same words come back
+    /// with a `seq`. Keying on `seq` would report that message twice — once as
+    /// it streamed, once as it was committed. The fingerprint uses the content
+    /// instead, which is identical either way, so a commit is not new material.
+    ///
+    /// `hashValue` is deliberately avoided: Swift seeds it per process, so a
+    /// fingerprint written to storage would stop matching after a relaunch and
+    /// every entry would look new. This is a plain FNV-1a digest for that reason.
+    var fingerprint: String {
+        let payload = [
+            role,
+            text ?? "",
+            reasoning ?? "",
+            name ?? "",
+            arguments ?? "",
+            status ?? "",
+            result ?? "",
+            reason ?? "",
+        ].joined(separator: "\u{1f}")
+        var digest: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in payload.utf8 {
+            digest ^= UInt64(byte)
+            digest = digest &* 0x0000_0100_0000_01b3
+        }
+        return "\(role):\(String(digest, radix: 16))"
     }
 
     /// Whether this entry is a tool that has not finished.
@@ -79,8 +113,11 @@ struct ChaterStats: Decodable, Equatable {
 
 /// The Session material the companion was opened with.
 ///
-/// This is a snapshot: the companion never re-reads the Session, so a long
-/// conversation cannot drift out of step with the agent's turn.
+/// The first read is a snapshot: it is what the companion was opened against.
+/// After that the Session keeps moving, so before each question the app reads it
+/// again and appends only the entries that moved — the conversation reads as the
+/// opening snapshot, then the questions asked about it, then whatever the agent
+/// did next, then the next question.
 struct ChaterContext: Decodable, Equatable {
     let sessionId: String
     let title: String?
@@ -147,6 +184,8 @@ struct ChaterContext: Decodable, Equatable {
         lines.append("- 所以你可以讨论「那次 bash 调用为什么失败」，但不能说「我来跑一下看看」。")
         lines.append("- 不要自称正在执行操作，不要承诺替主 Agent 做事，也不要编造工具结果。")
         lines.append("- 主 Agent 的工作由它自己继续，你只需要陪用户聊天、回答问题、帮他理清思路。")
+        lines.append("")
+        lines.append("对话中会出现以「【主 Agent 新进展】」开头的消息：那是主会话在你上一次回答之后新发生的事情，由应用自动追加，不是用户打的字。请把它当作最新情况来理解，需要时自然地引用它，不要以为用户在复述背景。")
         if stats.runningCount > 0 {
             lines.append("")
             lines.append("当前主 Agent 有 \(stats.runningCount) 个工具调用正在运行中，尚未返回结果。")
@@ -171,35 +210,72 @@ struct ChaterContext: Decodable, Equatable {
     /// colleague — without them there is nothing specific to talk about.
     /// @returns the rendered transcript.
     var transcriptBlock: String {
-        var lines: [String] = []
-        for entry in entries {
-            switch entry.role {
-            case "user":
-                let text = entry.text ?? ""
-                if !text.isEmpty { lines.append("【用户】\(text)") }
-            case "assistant":
-                var body = entry.text ?? ""
-                if body.isEmpty { body = entry.reasoning ?? "" }
-                if body.isEmpty { continue }
-                let suffix = entry.partial == true ? "（生成中，可能不完整）" : ""
-                lines.append("【助手】\(body)\(suffix)")
-            case "notice":
-                let text = entry.text ?? ""
-                if !text.isEmpty { lines.append("【系统提示】\(text)") }
-            case "tool":
-                lines.append(Self.renderTool(entry))
-            default:
-                continue
-            }
+        rendered()
+    }
+
+    /// Every fingerprint, in order, for recording what has been delivered.
+    /// @returns one fingerprint per entry.
+    var fingerprints: [String] {
+        entries.map { $0.fingerprint }
+    }
+
+    /// The entries that appeared or changed since a previous read.
+    ///
+    /// The companion is opened once and then keeps its own conversation while
+    /// the agent works on. Re-sending the whole transcript before every question
+    /// would repeat what the model already read and drown the new material; this
+    /// returns only what moved, which is what gets appended as one block.
+    ///
+    /// A changed entry is reported again rather than merged: a tool that has now
+    /// finished, or an assistant message that has finished generating, is a new
+    /// fact even though its identity is unchanged.
+    /// @param delivered - fingerprints handed over on the previous sends.
+    /// @returns the entries not yet delivered, in transcript order.
+    func freshEntries(since delivered: [String]) -> [ChaterEntry] {
+        let known = Set(delivered)
+        return entries.filter { !known.contains($0.fingerprint) }
+    }
+
+    /// Render entries as one block for appending to a conversation.
+    ///
+    /// This is the same rendering used for the opening snapshot, so appended
+    /// material reads like the transcript it came from rather than like a
+    /// separate kind of message.
+    /// @param entries - the entries to render; defaults to all of them.
+    /// @returns the rendered block, empty when there is nothing to render.
+    func rendered(entries: [ChaterEntry]? = nil) -> String {
+        let chosen = entries ?? self.entries
+        return chosen.map { Self.render($0) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    /// Render one entry.
+    /// @param entry - the entry to render.
+    /// @returns the rendered block, or an empty string when it has no content.
+    static func render(_ entry: ChaterEntry) -> String {
+        switch entry.role {
+        case "user":
+            let text = entry.text ?? ""
+            return text.isEmpty ? "" : "【用户】\(text)"
+        case "assistant":
+            var body = entry.text ?? ""
+            if body.isEmpty { body = entry.reasoning ?? "" }
+            if body.isEmpty { return "" }
+            let suffix = entry.partial == true ? "（生成中，可能不完整）" : ""
+            return "【助手】\(body)\(suffix)"
+        case "notice":
+            let text = entry.text ?? ""
+            return text.isEmpty ? "" : "【系统提示】\(text)"
+        case "tool":
+            return renderTool(entry)
+        default:
+            return ""
         }
-        return lines.joined(separator: "\n\n")
     }
 
     /// Render one tool call as a labelled block.
     /// @param entry - the tool entry.
     /// @returns the rendered block.
-    private static func renderTool(_ entry: ChaterEntry) -> String {
-        var lines: [String] = []
+    private static func renderTool(_ entry: ChaterEntry) -> String {        var lines: [String] = []
         let name = entry.name ?? "tool"
         lines.append("【工具调用】\(name)（状态：\(entry.statusLabel)）")
         if let arguments = entry.arguments, !arguments.isEmpty {

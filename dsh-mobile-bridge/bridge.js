@@ -2672,6 +2672,9 @@ function contextForCompanion(nodes) {
       const status = typeof tool.status === 'string' ? tool.status : 'unknown'
       if (status === 'running') runningTools += 1
       entries.push({
+        // `seq` identifies the event that produced this call, so a tool that
+        // later reports its result keeps the identity it was introduced with.
+        seq: typeof node.seq === 'number' ? node.seq : null,
         role: 'tool',
         name: typeof tool.name === 'string' && tool.name !== '' ? tool.name : 'tool',
         arguments: typeof tool.arguments === 'string' ? tool.arguments : '',
@@ -2686,6 +2689,7 @@ function contextForCompanion(nodes) {
       const reasoning = typeof node.reasoning === 'string' ? node.reasoning : ''
       if (text === '' && reasoning === '') continue
       entries.push({
+        seq: typeof node.seq === 'number' ? node.seq : null,
         role: node.role,
         text,
         // Only the live node carries a partial flag; a committed message is
@@ -2697,7 +2701,7 @@ function contextForCompanion(nodes) {
     }
     if (node?.role === 'notice') {
       const text = typeof node.text === 'string' ? node.text : ''
-      if (text !== '') entries.push({ role: 'notice', text })
+      if (text !== '') entries.push({ seq: typeof node.seq === 'number' ? node.seq : null, role: 'notice', text })
     }
   }
 
