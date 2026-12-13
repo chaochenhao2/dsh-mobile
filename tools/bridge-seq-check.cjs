@@ -35,8 +35,24 @@ function take(name) {
 }
 
 const harnessPath = path.join(os.tmpdir(), `dsh-seq-${process.pid}.cjs`)
-fs.writeFileSync(harnessPath, `${take('contextForCompanion')}\nmodule.exports = { contextForCompanion }\n`)
-const { contextForCompanion } = require(harnessPath)
+// The clipper and its limits are lifted along with the function that uses them;
+// without them the extracted source cannot run.
+fs.writeFileSync(
+  harnessPath,
+  [
+    take('clampForCompanion'),
+    'const COMPANION_TOOL_ARGUMENT_CHARS = 600',
+    'const COMPANION_TOOL_RESULT_CHARS = 2000',
+    'const COMPANION_SHRUNK_RESULT_CHARS = 400',
+    'const COMPANION_SHRUNK_ARGUMENT_CHARS = 160',
+    'const COMPANION_TOTAL_CHARS = 380 * 1024',
+    take('companionEntrySize'),
+    take('applyCompanionBudget'),
+    take('contextForCompanion'),
+    'module.exports = { contextForCompanion, clampForCompanion }',
+  ].join('\n')
+)
+const { contextForCompanion, clampForCompanion } = require(harnessPath)
 
 let failures = 0
 /**
@@ -94,6 +110,23 @@ console.log('empty and odd nodes do not produce entries:')
     contextForCompanion([
       { role: 'tool', seq: 9, tool: { name: 'bash', arguments: '{"cmd":"x"}', status: 'failed', result: '', reason: '退出码 1' } },
     ]).entries[0].reason === '退出码 1')
+}
+
+console.log('long tool output is clamped:')
+{
+  // One real Session carried 774 KB of context with a single 13.8k-character
+  // tool result. The companion re-sends all of it before every question, so
+  // unbounded output is paid on each send and stalled the phone.
+  const huge = 'x'.repeat(20000)
+  const { entries } = contextForCompanion([
+    { role: 'tool', seq: 1, tool: { name: 'bash', arguments: '{"cmd":"cat log"}', status: 'done', result: huge } },
+  ])
+  const entry = entries[0]
+  check('the result is cut down', entry.result.length < 2100, `got ${entry.result.length}`)
+  check('it is marked truncated', entry.truncated === true)
+  check('the cut says how much went', /省略 \d+ 字/.test(entry.result))
+  check('short output is left alone', clampForCompanion('abc', 100).truncated === false)
+  check('short output is unchanged', clampForCompanion('abc', 100).text === 'abc')
 }
 
 fs.unlinkSync(harnessPath)

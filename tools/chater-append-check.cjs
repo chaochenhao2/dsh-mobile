@@ -54,6 +54,7 @@ function fingerprint(entry) {
     entry.status ?? '',
     entry.result ?? '',
     entry.reason ?? '',
+    entry.truncated === true ? 'cut' : '',
   ].join('\u001f')
   // FNV-1a, matching the Swift implementation.
   let digest = 0xcbf29ce484222325n

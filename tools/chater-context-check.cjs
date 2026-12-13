@@ -35,7 +35,23 @@ function take(name) {
 }
 
 const harnessPath = path.join(os.tmpdir(), `dsh-companion-${process.pid}.cjs`)
-fs.writeFileSync(harnessPath, `${take('contextForCompanion')}\nmodule.exports = { contextForCompanion }\n`)
+// The clipper and its limits are lifted along with the function that uses them;
+// without them the extracted source cannot run.
+fs.writeFileSync(
+  harnessPath,
+  [
+    take('clampForCompanion'),
+    'const COMPANION_TOOL_ARGUMENT_CHARS = 600',
+    'const COMPANION_TOOL_RESULT_CHARS = 2000',
+    'const COMPANION_SHRUNK_RESULT_CHARS = 400',
+    'const COMPANION_SHRUNK_ARGUMENT_CHARS = 160',
+    'const COMPANION_TOTAL_CHARS = 380 * 1024',
+    take('companionEntrySize'),
+    take('applyCompanionBudget'),
+    take('contextForCompanion'),
+    'module.exports = { contextForCompanion, clampForCompanion }',
+  ].join('\n')
+)
 const { contextForCompanion } = require(harnessPath)
 
 let failures = 0

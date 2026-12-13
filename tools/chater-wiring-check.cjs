@@ -141,5 +141,22 @@ console.log('ios 16:')
   check('no two-parameter onChange in ChaterView', !twoArg)
 }
 
+const streamingStore = read('store')
+const streamingView = read('view')
+
+check('streaming does not write to storage on every token',
+  /func appendToLastAssistant[\s\S]{0,700}?schedulePersist\(\)/.test(streamingStore) &&
+  !/func appendToLastAssistant[\s\S]{0,700}?\bsaveNow\(\)/.test(streamingStore))
+check('writes are coalesced through a work item',
+  /persistWorkItem/.test(streamingStore) && /DispatchWorkItem/.test(streamingStore))
+check('ending a reply flushes what was buffered',
+  /func finishStreaming[\s\S]{0,400}?store\.flush\(\)/.test(streamingView))
+check('stopping also flushes',
+  /func stopStreaming[\s\S]{0,300}?store\.flush\(\)/.test(streamingView))
+check('scrolling is coalesced rather than run per token',
+  /scheduleScrollToBottom/.test(streamingView) && /pendingScroll\?\.cancel\(\)/.test(streamingView))
+check('scrolling follows length, not the whole string',
+  /messages\.last\?\.text\.count/.test(streamingView))
+
 console.log(failures === 0 ? '\nchater wiring verified' : `\n${failures} failure(s)`)
 process.exitCode = failures === 0 ? 0 : 1

@@ -150,6 +150,9 @@ final class ChaterStore: ObservableObject {
     /// The defaults store backing this instance.
     private let defaults: UserDefaults
 
+    /// A pending write, coalescing a burst of streaming changes into one write.
+    private var persistWorkItem: DispatchWorkItem?
+
     /// Read every stored conversation.
     /// @param defaults - the store to read from.
     init(defaults: UserDefaults = .standard) {
@@ -217,14 +220,14 @@ final class ChaterStore: ObservableObject {
             delivered.append(fingerprint)
             added = true
         }
-        if added { save() }
+        if added { flush() }
     }
 
     /// Append one message and save.
     /// @param message - the message to append.
     func append(_ message: ChaterMessage) {
         messages.append(message)
-        save()
+        flush()
     }
 
     /// Replace the text of the last assistant message.
@@ -236,14 +239,20 @@ final class ChaterStore: ObservableObject {
         guard let index = messages.lastIndex(where: { $0.role == "assistant" }) else { return }
         let existing = messages[index]
         messages[index] = ChaterMessage(id: existing.id, role: existing.role, text: text, createdAt: existing.createdAt)
-        save()
+        schedulePersist()
     }
 
     /// Append a delta to the last assistant message, creating one when absent.
+    ///
+    /// Streaming calls this once per token, so it must not touch storage: a
+    /// reply of a few thousand tokens would otherwise re-encode and rewrite
+    /// every stored conversation a few thousand times, and the phone freezes
+    /// while it does. The text is kept in memory and written on a later tick.
     /// @param delta - the text to append.
     func appendToLastAssistant(_ delta: String) {
         guard let index = messages.lastIndex(where: { $0.role == "assistant" }) else {
-            append(ChaterMessage(role: "assistant", text: delta))
+            messages.append(ChaterMessage(role: "assistant", text: delta))
+            schedulePersist()
             return
         }
         let existing = messages[index]
@@ -253,11 +262,35 @@ final class ChaterStore: ObservableObject {
             text: existing.text + delta,
             createdAt: existing.createdAt
         )
-        save()
+        schedulePersist()
     }
 
-    /// Write the open conversation back to storage.
-    private func save() {
+    /// Write the conversation once the current burst of changes settles.
+    ///
+    /// Coalescing matters while a reply streams: without it every token costs a
+    /// full encode-and-write of the whole conversation, which grows as the
+    /// conversation does.
+    private func schedulePersist() {
+        persistWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.saveNow()
+        }
+        persistWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    /// Write the open conversation immediately.
+    ///
+    /// Called when a burst ends: sending, stopping, clearing, and closing the
+    /// panel all need the text to be on disk right away.
+    func flush() {
+        persistWorkItem?.cancel()
+        persistWorkItem = nil
+        saveNow()
+    }
+
+    /// Write the open conversation back to storage immediately.
+    private func saveNow() {
         guard !sessionId.isEmpty else { return }
         if let index = conversations.firstIndex(where: { $0.sessionId == sessionId }) {
             conversations[index].messages = messages
@@ -287,7 +320,7 @@ final class ChaterStore: ObservableObject {
     func clear() {
         messages = []
         delivered = []
-        save()
+        flush()
     }
 
     /// Delete every stored conversation.

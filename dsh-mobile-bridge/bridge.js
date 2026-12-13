@@ -2660,10 +2660,65 @@ async function readSession(controller, sessionId, signal) {
  * @param nodes - transcript nodes in display order.
  * @returns `entries` for the companion prompt plus counts describing them.
  */
+/**
+ * Cut a long tool string down to something a companion prompt can carry.
+ *
+ * A real Session here reached 774 KB across 664 entries, with one tool result at
+ * 13.8k characters. The companion re-sends the whole transcript before every
+ * question, so that size is paid on each send — and on the phone it stalled the
+ * chat outright. The head and tail are kept because that is where the command
+ * and its outcome live; the middle is what gets dropped.
+ * @param value - the string to clamp.
+ * @param limit - the most characters to keep.
+ * @returns the clamped text and whether anything was dropped.
+ */
+function clampForCompanion(value, limit) {
+  if (typeof value !== 'string' || value.length <= limit) {
+    return { text: typeof value === 'string' ? value : '', truncated: false }
+  }
+  const head = Math.floor(limit * 0.6)
+  const tail = limit - head
+  const dropped = value.length - limit
+  return {
+    text: `${value.slice(0, head)}\n…（省略 ${dropped} 字）…\n${value.slice(value.length - tail)}`,
+    truncated: true,
+  }
+}
+
+/** The most argument characters one tool call keeps for the companion. */
+const COMPANION_TOOL_ARGUMENT_CHARS = 600
+
+/** The most result characters one tool call keeps for the companion. */
+const COMPANION_TOOL_RESULT_CHARS = 2000
+
+/** The result length a call is cut down to before it is dropped outright. */
+const COMPANION_SHRUNK_RESULT_CHARS = 400
+
+/** The argument length a call is cut down to before its result is dropped. */
+const COMPANION_SHRUNK_ARGUMENT_CHARS = 160
+
+/**
+ * The most characters the whole companion transcript may occupy.
+ *
+ * The app sends this before every question, and it travels over the local
+ * network to a phone. Past roughly this size the send stops feeling immediate.
+ *
+ * It cannot be pushed much lower: the conversation's own words are not
+ * negotiable — this Session's assistant replies alone are 120 KB — so a budget
+ * tight enough to force those out would be spending the feature to save bytes.
+ */
+const COMPANION_TOTAL_CHARS = 380 * 1024
+
+/**
+ * Turn transcript nodes into what the companion is allowed to see.
+ * @param nodes - transcript nodes in display order.
+ * @returns `entries` for the companion prompt plus counts describing them.
+ */
 function contextForCompanion(nodes) {
   const entries = []
   let toolCalls = 0
   let runningTools = 0
+  let trimmed = 0
 
   for (const node of nodes) {
     if (node?.role === 'tool') {
@@ -2671,15 +2726,21 @@ function contextForCompanion(nodes) {
       const tool = node.tool ?? {}
       const status = typeof tool.status === 'string' ? tool.status : 'unknown'
       if (status === 'running') runningTools += 1
+      const rawArguments = typeof tool.arguments === 'string' ? tool.arguments : ''
+      const rawResult = typeof tool.result === 'string' ? tool.result : ''
+      const args = clampForCompanion(rawArguments, COMPANION_TOOL_ARGUMENT_CHARS)
+      const result = clampForCompanion(rawResult, COMPANION_TOOL_RESULT_CHARS)
+      if (args.truncated || result.truncated) trimmed += 1
       entries.push({
         // `seq` identifies the event that produced this call, so a tool that
         // later reports its result keeps the identity it was introduced with.
         seq: typeof node.seq === 'number' ? node.seq : null,
         role: 'tool',
         name: typeof tool.name === 'string' && tool.name !== '' ? tool.name : 'tool',
-        arguments: typeof tool.arguments === 'string' ? tool.arguments : '',
+        arguments: args.text,
         status,
-        result: typeof tool.result === 'string' ? tool.result : '',
+        result: result.text,
+        ...(args.truncated || result.truncated ? { truncated: true } : {}),
         ...(typeof tool.reason === 'string' && tool.reason !== '' ? { reason: tool.reason } : {}),
       })
       continue
@@ -2705,17 +2766,112 @@ function contextForCompanion(nodes) {
     }
   }
 
+  const budgeted = applyCompanionBudget(entries)
+
   return {
-    entries,
+    entries: budgeted.entries,
     stats: {
-      messages: entries.filter((entry) => entry.role === 'user' || entry.role === 'assistant').length,
+      messages: budgeted.entries.filter((entry) => entry.role === 'user' || entry.role === 'assistant').length,
       toolCalls,
-      // Kept in the payload because the app still shows the count, but nothing
-      // is dropped any more.
-      droppedToolCalls: 0,
+      // Kept in the payload because the app still shows the count.
+      droppedToolCalls: budgeted.droppedResults,
       runningTools,
     },
   }
+}
+
+/**
+ * Keep the whole companion transcript under a total size.
+ *
+ * Per-entry clamping is not enough: a 662-entry Session still measured 421.9 KB
+ * after every call was capped, and the app re-sends all of it before each
+ * question. So the oldest tool output is shed first — it is the least likely to
+ * be asked about, and the user's own words and the assistant's replies are never
+ * touched, because losing those would change what the conversation was about.
+ *
+ * A notice records that this happened, so the companion can say the early log was
+ * trimmed instead of claiming it holds the complete history.
+ * @param entries - companion entries, oldest first.
+ * @returns the entries under budget, plus how many results were shed.
+ */
+function applyCompanionBudget(entries) {
+  // Summed once and then decremented: recomputing inside the loop would make
+  // this quadratic in the number of entries, and this Session has 662 of them.
+  let size = entries.reduce((sum, entry) => sum + companionEntrySize(entry), 0)
+  if (size <= COMPANION_TOTAL_CHARS) return { entries, droppedResults: 0 }
+
+  // Step one: shrink what is left rather than delete it. A shorter excerpt still
+  // answers "why did that fail"; an empty one does not. Arguments shrink too —
+  // at 600 characters each across several hundred calls they outweigh the
+  // results, and a command line quoted at 160 characters still identifies it.
+  for (let index = 0; index < entries.length && size > COMPANION_TOTAL_CHARS; index += 1) {
+    const entry = entries[index]
+    if (entry.role !== 'tool') continue
+    let changed = false
+    const result = typeof entry.result === 'string' ? entry.result : ''
+    const args = typeof entry.arguments === 'string' ? entry.arguments : ''
+    let nextResult = result
+    let nextArguments = args
+    if (result.length > COMPANION_SHRUNK_RESULT_CHARS) {
+      nextResult = clampForCompanion(result, COMPANION_SHRUNK_RESULT_CHARS).text
+      size -= result.length - nextResult.length
+      changed = true
+    }
+    if (args.length > COMPANION_SHRUNK_ARGUMENT_CHARS) {
+      nextArguments = clampForCompanion(args, COMPANION_SHRUNK_ARGUMENT_CHARS).text
+      size -= args.length - nextArguments.length
+      changed = true
+    }
+    if (changed) {
+      entries[index] = { ...entry, result: nextResult, arguments: nextArguments, truncated: true }
+    }
+  }
+
+  // Step two: only if it still does not fit, drop whole outputs — oldest first.
+  // The user's words and every reply are never touched: losing those would
+  // change what the conversation was about, not just how much of it is quotable.
+  let droppedResults = 0
+  for (let index = 0; index < entries.length && size > COMPANION_TOTAL_CHARS; index += 1) {
+    const entry = entries[index]
+    if (entry.role !== 'tool' || !entry.result || entry.dropped === true) continue
+    // Replace rather than delete: the call still happened, and the companion
+    // must be able to say "a command ran early on" without inventing its output.
+    // The arguments go too — they are the other bulk field, and a call whose
+    // output was shed is not made more useful by keeping its command line.
+    size -= entry.result.length
+    if (typeof entry.arguments === 'string') size -= entry.arguments.length
+    entries[index] = {
+      ...entry,
+      arguments: '',
+      result: '',
+      dropped: true,
+      truncated: true,
+    }
+    droppedResults += 1
+  }
+
+  if (droppedResults > 0) {
+    entries.unshift({
+      seq: null,
+      role: 'notice',
+      text: `这段对话较早的 ${droppedResults} 条工具输出因为过长已被省略，只保留调用名和状态。如果你需要的细节在其中，请让用户就那件事再问一次。`,
+    })
+  }
+  return { entries, droppedResults }
+}
+
+/**
+ * Estimate how many characters one companion entry costs in the prompt.
+ * @param entry - a companion entry.
+ * @returns its approximate size.
+ */
+function companionEntrySize(entry) {
+  let size = 40
+  for (const field of ['text', 'reasoning', 'arguments', 'result', 'reason', 'name', 'status']) {
+    const value = entry[field]
+    if (typeof value === 'string') size += value.length
+  }
+  return size
 }
 
 // ---------------------------------------------------------------------------

@@ -29,6 +29,19 @@ struct ChaterEntry: Decodable, Equatable {
     let result: String?
     /// Why it failed, when it did.
     let reason: String?
+    /// Whether the bridge shortened this call's arguments or output.
+    ///
+    /// Long output is clamped before it reaches the phone, because the whole
+    /// transcript is re-sent before every question and an unbounded one stalled
+    /// the chat. The flag exists so the companion says the log was cut rather
+    /// than claiming the log contains nothing.
+    let truncated: Bool?
+
+    /// Whether the whole output was shed to keep the transcript within budget.
+    ///
+    /// Distinct from `truncated`: the middle was cut there, while here the entire
+    /// result is gone and only the call's name and status survive.
+    let dropped: Bool?
 
     /// The text used when building a prompt, preferring visible text.
     var material: String {
@@ -58,6 +71,7 @@ struct ChaterEntry: Decodable, Equatable {
             status ?? "",
             result ?? "",
             reason ?? "",
+            truncated == true ? "cut" : "",
         ].joined(separator: "\u{1f}")
         var digest: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in payload.utf8 {
@@ -279,7 +293,8 @@ struct ChaterContext: Decodable, Equatable {
     /// Render one tool call as a labelled block.
     /// @param entry - the tool entry.
     /// @returns the rendered block.
-    private static func renderTool(_ entry: ChaterEntry) -> String {        var lines: [String] = []
+    private static func renderTool(_ entry: ChaterEntry) -> String {
+        var lines: [String] = []
         let name = entry.name ?? "tool"
         lines.append("【工具调用】\(name)（状态：\(entry.statusLabel)）")
         if let arguments = entry.arguments, !arguments.isEmpty {
@@ -290,6 +305,13 @@ struct ChaterContext: Decodable, Equatable {
         }
         if let reason = entry.reason, !reason.isEmpty {
             lines.append("失败原因：\(reason)")
+        }
+        if entry.dropped == true {
+            lines.append("（这次调用的输出因为整段对话过长已被省略，只保留了调用名和状态）")
+        } else if entry.truncated == true {
+            // 输出被截断过就必须说明，否则模型会以为日志本来就这么长，
+            // 进而断言「日志里没有相关记录」。
+            lines.append("（这次调用的参数或结果过长，中间部分已被省略）")
         }
         if entry.isRunningTool {
             lines.append("（这次调用仍在运行中，尚未返回结果）")

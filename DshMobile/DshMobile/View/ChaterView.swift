@@ -38,6 +38,8 @@ struct ChaterView: View {
     @State private var streamGeneration = 0
     /// 正在跑的流式任务，用来支持「停止」。
     @State private var streamTask: Task<Void, Never>?
+    /// 排队中的一次滚动，用来把流式期间的多次请求合并成一次。
+    @State private var pendingScroll: DispatchWorkItem?
     /// 是否已经把本地聊天记录打开过。
     @State private var didOpenStore = false
     /// 是否呈现供应商配置页。
@@ -322,25 +324,37 @@ struct ChaterView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: store.messages.count) { _ in
-                scrollToBottom(proxy, animated: true)
+                scrollToBottom(proxy)
             }
-            .onChange(of: store.messages.last?.text) { _ in
-                scrollToBottom(proxy, animated: false)
+            .onChange(of: store.messages.last?.text.count) { _ in
+                // 只在流式过程中跟到底部：每来一个字都滚一次会把主线程压住，
+                // 而这个列表里可能已经有一段很长的正文。
+                guard isStreaming else { return }
+                scheduleScrollToBottom(proxy)
             }
         }
     }
 
-    /// 把列表滚到最后一条消息。
+    /// 把列表滚到最后，带动画。
     /// @param proxy - 当前的滚动代理。
-    /// @param animated - 是否带动画；流式追加时不带动画，否则每一小段都会抖一下。
-    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        if animated {
-            withAnimation(.easeOut(duration: 0.18)) {
-                proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-            }
-        } else {
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        withAnimation(.easeOut(duration: 0.18)) {
             proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
         }
+    }
+
+    /// 合并短时间内的多次滚动请求。
+    ///
+    /// 流式回复每来一段都会要求跟到底部，而滚动本身会触发一次布局；不去重的话
+    /// 一次回复结束时界面会滞后好几秒。
+    /// @param proxy - 当前的滚动代理。
+    private func scheduleScrollToBottom(_ proxy: ScrollViewProxy) {
+        pendingScroll?.cancel()
+        let work = DispatchWorkItem {
+            proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
+        }
+        pendingScroll = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     /// 画一条消息气泡：用户靠右、助手靠左、追加的上下文居中通栏。
@@ -696,6 +710,7 @@ struct ChaterView: View {
         streamTask?.cancel()
         streamTask = nil
         isStreaming = false
+        store.flush()
     }
 
     /// 收尾：关掉「正在输入」状态，并把错误交给输入栏上方的横幅。
@@ -705,6 +720,8 @@ struct ChaterView: View {
         guard generation == streamGeneration else { return }
         isStreaming = false
         streamTask = nil
+        // 流式期间是攒着写的，收尾时补齐，免得刚说的话因为关掉面板而丢掉。
+        store.flush()
         guard let error else { return }
         // 用户点了停止时 URLSession 会抛取消错误，那不是故障。
         if isCancellation(error) { return }
