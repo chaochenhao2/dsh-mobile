@@ -187,5 +187,28 @@ console.log('inserted context is drawn as neither person nor companion:')
     /var transcriptBlock: String \{\s*rendered\(\)/.test(contextSource))
 }
 
+console.log('the companion is told its memory keeps updating:')
+{
+  // Without this the model treats what it was handed as a one-off snapshot and
+  // starts hedging about being out of date, or worse, answering questions about
+  // "now" from a picture that is minutes old without saying so.
+  const prompt = contextSource.slice(
+    contextSource.indexOf('var systemPrompt'),
+    contextSource.indexOf('var transcriptBlock')
+  )
+  check('it is told the memory updates on each message',
+    /每次用户发来新消息[\s\S]{0,80}重新读取主会话/.test(prompt))
+  check('it is told the memory grows rather than resets',
+    /记忆会随着对话一轮一轮\*\*增长\*\*/.test(prompt))
+  check('it is told this is its own memory continuing',
+    /\*\*自己记忆的延续\*\*/.test(prompt))
+  check('it is told not to act like it only has an old copy',
+    /不是「我只看到一个旧版本」/.test(prompt))
+  check('it is still told the gap between updates is unknown',
+    /两次更新之间[\s\S]{0,80}你还不知道/.test(prompt))
+  check('the appended block is named consistently as memory',
+    /以下是这份记忆的起点/.test(prompt))
+}
+
 console.log(failures === 0 ? '\nincremental context verified' : `\n${failures} failure(s)`)
 process.exitCode = failures === 0 ? 0 : 1

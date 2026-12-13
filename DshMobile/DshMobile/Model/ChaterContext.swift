@@ -176,7 +176,13 @@ struct ChaterContext: Decodable, Equatable {
         lines.append("")
         lines.append("重要背景，请务必理解：")
         lines.append("- 用户的主 Agent 正在另一台电脑上工作，它会继续完成任务。")
-        lines.append("- 你现在看到的是那个主会话的完整上下文快照，用于让你了解情况。")
+        lines.append("- 你对那个主会话有一份**持续更新的记忆**，不是一次性的快照。")
+        lines.append("")
+        lines.append("关于这份记忆，请这样理解：")
+        lines.append("- 每次用户发来新消息，应用都会在提问前重新读取主会话，把这段时间主 Agent 新做的事情追加进来，以「【主 Agent 新进展】」开头。")
+        lines.append("- 所以你的记忆会随着对话一轮一轮**增长**：后面看到的永远比前面新。这是你**自己记忆的延续**，不是别人塞给你的提示。")
+        lines.append("- 请把这当作用户与你共享的、会持续更新的事实依据。回答时把它当作你知道的最新情况，而不是「我只看到一个旧版本」。")
+        lines.append("- 相对地，两次更新之间主 Agent 仍在继续工作，那部分你还不知道。若用户的问法需要更新的信息而你的记忆里没有，就说明你手上的记忆停在哪个时间点，请用户再发一条消息让记忆刷新，不要靠猜测填补。")
         lines.append("")
         lines.append("关于工具，请注意这两件事是分开的：")
         lines.append("- 你**能看到**工具调用的完整记录：工具名、参数、返回结果、成功或失败。这些属于已发生的事情，你可以正常引用、分析、解释。")
@@ -184,8 +190,6 @@ struct ChaterContext: Decodable, Equatable {
         lines.append("- 所以你可以讨论「那次 bash 调用为什么失败」，但不能说「我来跑一下看看」。")
         lines.append("- 不要自称正在执行操作，不要承诺替主 Agent 做事，也不要编造工具结果。")
         lines.append("- 主 Agent 的工作由它自己继续，你只需要陪用户聊天、回答问题、帮他理清思路。")
-        lines.append("")
-        lines.append("对话中会出现以「【主 Agent 新进展】」开头的消息：那是主会话在你上一次回答之后新发生的事情，由应用自动追加，不是用户打的字。请把它当作最新情况来理解，需要时自然地引用它，不要以为用户在复述背景。")
         if stats.runningCount > 0 {
             lines.append("")
             lines.append("当前主 Agent 有 \(stats.runningCount) 个工具调用正在运行中，尚未返回结果。")
@@ -197,7 +201,7 @@ struct ChaterContext: Decodable, Equatable {
             lines.append("注意：下面最后一段助手内容仍在生成中，可能是半句话。")
         }
         lines.append("")
-        lines.append("以下是主会话的上下文（包含完整的工具调用记录）：")
+        lines.append("以下是这份记忆的起点，即主会话到目前为止的上下文（包含完整的工具调用记录）：")
         return lines.joined(separator: "\n")
     }
 
