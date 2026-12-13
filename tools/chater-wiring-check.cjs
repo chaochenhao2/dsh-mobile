@@ -18,6 +18,7 @@ const files = {
   view: path.join(root, 'View', 'ChaterView.swift'),
   providersView: path.join(root, 'View', 'ProvidersView.swift'),
   chatView: path.join(root, 'View', 'ChatView.swift'),
+  composer: path.join(root, 'View', 'ChaterComposer.swift'),
 }
 
 let failures = 0
@@ -94,7 +95,17 @@ console.log('call sites:')
     /ProviderStore\.shared/.test(chatView))
   check('ChatView declares a ChaterStore', /StateObject private var chaterStore = ChaterStore\(\)/.test(chatView))
   check('ChatView keeps sessionID', /private let sessionID: String/.test(chatView))
-  check('ChatView keeps endpoint', /private let endpoint: Endpoint/.test(chatView))
+  // The transport is built once in `init` and held, not rebuilt inside the
+  // sheet's closure: that closure re-runs on every redraw of this screen, and a
+  // fresh value each time destabilised the companion's view identity, which
+  // replaced its text field mid-composition and swallowed typed characters.
+  check('ChatView builds the transport once and holds it',
+    /private let companionAPI: BridgeAPI/.test(chatView))
+  // Only the sheet's slice is inspected: `init` still builds one for the
+  // Session transport itself, which is correct and must not trip this.
+  const sheetSlice = chatView.slice(chatView.indexOf('.sheet(isPresented: $showsChater)'))
+  check('the sheet receives the held transport, not a freshly built one',
+    /api: companionAPI/.test(sheetSlice) && !/api: BridgeAPI\(endpoint:/.test(sheetSlice))
 
   check('ChaterView reads the context through the bridge',
     /chaterContext\(sessionID:/.test(view))
@@ -102,6 +113,16 @@ console.log('call sites:')
   check('ProvidersView is constructible with no arguments', /struct ProvidersView: View/.test(providersView))
   check('ProvidersView has an empty init or defaults',
     /init\(\)/.test(providersView) || /private var store = ProviderStore\.shared/.test(providersView))
+
+  // The input field lives in its own view. Built inline, it was re-created on
+  // every streamed chunk of a reply, which discarded whatever the keyboard was
+  // still composing — the reported "characters get swallowed while typing".
+  const composer = read('composer')
+  check('the input field is its own view', /struct ChaterComposer: View/.test(composer))
+  check('the companion embeds that view rather than a bare TextField',
+    /ChaterComposer\(/.test(view) && !/TextField\(/.test(view))
+  check('the composer owns the field focus binding',
+    /@FocusState\.Binding var isFocused/.test(composer) && /\.focused\(\$isFocused\)/.test(composer))
 }
 
 console.log('no stale names:')

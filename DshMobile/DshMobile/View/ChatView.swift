@@ -25,7 +25,13 @@ struct ChatView: View {
     /// The Session this screen shows, kept for the companion's context read.
     private let sessionID: String
     /// The transport this Session's companion reads its context over.
-    private let endpoint: Endpoint
+    ///
+    /// Built once and held, rather than constructed inside the sheet's closure.
+    /// That closure re-runs on every redraw of this screen, and this screen
+    /// redraws on every streamed frame — handing the sheet a freshly built value
+    /// each time destabilised the companion's view identity, which replaced its
+    /// text field mid-composition and dropped the characters being typed.
+    private let companionAPI: BridgeAPI
     /// The provider list the companion chats through.
     @ObservedObject private var providers = ProviderStore.shared
     /// The local companion conversation for this Session.
@@ -45,7 +51,7 @@ struct ChatView: View {
     init(sessionID: String, title: String, endpoint: Endpoint) {
         self.title = title
         self.sessionID = sessionID
-        self.endpoint = endpoint
+        self.companionAPI = BridgeAPI(endpoint: endpoint)
         // The store is built first so the transport's retry reporter can call
         // back into it; `ChatStore.api` is immutable and holds a copy of the
         // struct, so the closure must be installed before that copy is made.
@@ -109,7 +115,7 @@ struct ChatView: View {
             ChaterView(
                 sessionID: sessionID,
                 sessionTitle: title,
-                api: BridgeAPI(endpoint: endpoint),
+                api: companionAPI,
                 providers: providers,
                 store: chaterStore
             )

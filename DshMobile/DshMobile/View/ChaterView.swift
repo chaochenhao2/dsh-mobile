@@ -507,53 +507,19 @@ struct ChaterView: View {
     }
 
     /// 底部输入栏：最多五行的输入框，以及发送或停止按钮。
+    ///
+    /// 输入框单独拆成一个子视图（`ChaterComposer`），不跟聊天记录的类型绑在
+    /// 一起：正文每流式来一段都会让本视图重新求值，如果输入框在这棵树里一起
+    /// 重建，输入法正在组合的字就会被打断，表现为打字被吞。
     private func composer() -> some View {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canSend = !trimmed.isEmpty && !isStreaming
-        return VStack(spacing: 8) {
-            if let sendError {
-                ErrorBanner(message: sendError)
-                    .padding(.horizontal, 14)
-            }
-            HStack(alignment: .bottom, spacing: 10) {
-                TextField("和 Chater 聊聊…", text: $draft, axis: .vertical)
-                    .focused($isComposerFocused)
-                    .lineLimit(1...5)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.textPrimary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .background(Theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                if isStreaming {
-                    Button {
-                        stopStreaming()
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(Theme.danger)
-                            .frame(width: 42, height: 42)
-                            .background(Theme.surfaceRaised, in: Circle())
-                    }
-                    .accessibilityLabel("停止回复")
-                } else {
-                    Button {
-                        submit()
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 42, height: 42)
-                            .background(
-                                Circle().fill(canSend ? Theme.accent : Theme.surfaceRaised)
-                            )
-                    }
-                    .disabled(!canSend)
-                    .accessibilityLabel("发送")
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 10)
-        }
+        ChaterComposer(
+            draft: $draft,
+            isFocused: $isComposerFocused,
+            isStreaming: isStreaming,
+            error: sendError,
+            onSend: { submit() },
+            onStop: { stopStreaming() }
+        )
         .padding(.top, 8)
         .background(Theme.background.opacity(0.98))
         .overlay(alignment: .top) {
